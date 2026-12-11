@@ -4,12 +4,16 @@ Brings four Sengled Wi-Fi bulbs back after Sengled's cloud shutdown, controlled 
 
 ## Bulbs
 
-| Name | Model | IP | Status |
-|------|-------|----|--------|
-| TBD | W12-N15 (MAC B0:CE:18:B6:1E:1B) | | not paired |
-| TBD | W12-N15 | | not paired |
-| TBD | W31-N15 (MAC E8:DB:84:FA:89:56) | | not paired |
-| TBD | W31-N15 | | not paired |
+| Name | Model | IP | MAC | Status |
+|------|-------|----|-----|--------|
+| Top Bunk | W12-N15 (likely) | 192.168.1.4 | (tool reported BC-17-B8-78-89-6D) | paired, UDP OK |
+| Lower Bunk | W12-N15 (likely) | 192.168.1.156 | (tool reported BC-17-B8-78-89-6D) | paired, UDP OK |
+| Desk Lamp | W31-N15 | 192.168.1.102 | E8:DB:84:FB:9F:3E | paired, UDP OK |
+| Hallway 1 | W31-N15 | 192.168.1.17 | E8:DB:84:FA:89:56 | paired |
+
+Home PC (server host): 192.168.1.58 — reserve this IP in the router too.
+
+Pairing tip: start the wizard while on home Wi-Fi (it must show Local IP 192.168.1.58), then join the bulb's network.
 
 ## Plan
 
