@@ -39,6 +39,9 @@
 </header>
 <button class="mark" id="mark">I just saw a light flash</button>
 <div id="bulbs"></div>
+<h2>Network scan</h2>
+<button class="mark" id="scan" style="background:#2a2f3a;color:#eef0f4">Scan network for bulbs</button>
+<div id="scanres" class="sub"></div>
 <h2>Events (newest first)</h2>
 <div id="events"></div>
 <script>
@@ -76,6 +79,17 @@ async function load(){
 $("#mark").onclick = async ()=>{
   await fetch("/api/mark",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({note:"saw a flash"})});
   load();
+};
+function showScan(found, ago){
+  $("#scanres").innerHTML = (ago!=null?`Last scan ${ago}s ago<br>`:"") + (found.length ? found.map(f=>
+    `<div class="ev"><span class="t">${esc(f.ip)}</span><span>${esc(f.name||"unknown")}</span><span class="sub">${esc(f.mac||"no MAC reported")}</span></div>`).join("")
+    : "No bulbs answered the broadcast.");
+}
+$("#scan").onclick = async ()=>{
+  $("#scan").textContent="Scanning…";
+  try{ const r = await (await fetch("/api/discover",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})).json(); showScan(r.found, 0) }
+  catch(e){ $("#scanres").textContent="Scan failed" }
+  $("#scan").textContent="Scan network for bulbs"; load();
 };
 load(); setInterval(load, 4000);
 </script>

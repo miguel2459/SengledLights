@@ -246,6 +246,11 @@ def poll_one(bid):
         gap = now - was_seen if was_seen else 0
         if not c["online"]:
             event(bid, "ONLINE", f"after {int(gap)}s silent" if was_seen else "first contact")
+            if was_seen and "on" not in s:
+                # bulbs that can't report power: coming back after being unreachable
+                # almost always means the wall switch was turned back on, and
+                # Sengled bulbs power up ON with their last color
+                c["on"] = True
         elif c["misses"] > 0:
             event(bid, "recovered", f"after {c['misses']} missed poll(s)")
         quiet = (now - c["last_cmd"]) < COMMAND_QUIET
@@ -270,6 +275,116 @@ def poll_one(bid):
         c["last_seen"] = now
 
 
+# --------------------------------------------------------------------------
+# Discovery / reconnect: find bulbs by MAC if they turn up at a new IP
+# --------------------------------------------------------------------------
+LAST_DISCOVERY = {"t": 0, "found": []}
+DISCOVERY_EVERY = 60   # seconds between automatic scans while a bulb is offline
+
+
+def norm_mac(m):
+    m = (m or "").upper().replace("-", ":")
+    return m if m and m != "00:00:00:00:00:00" else None
+
+
+def discover(wait=2.5):
+    """Broadcast to the whole LAN and collect every bulb that answers, with its MAC."""
+    found = {}
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        s.settimeout(0.3)
+        targets = ["255.255.255.255"]
+        ip = local_ip()
+        if ip.count(".") == 3:
+            targets.append(ip.rsplit(".", 1)[0] + ".255")
+        for func in ("get_device_mac", "search_devices"):
+            msg = json.dumps({"func": func, "param": {}}).encode()
+            for t in targets:
+                try:
+                    s.sendto(msg, (t, BULB_PORT))
+                except OSError:
+                    pass
+        end = time.time() + wait
+        while time.time() < end:
+            try:
+                data, addr = s.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                r = json.loads(data.decode("utf-8", "replace")).get("result") or {}
+            except ValueError:
+                r = {}
+            entry = found.setdefault(addr[0], {"ip": addr[0], "mac": None})
+            mac = norm_mac(r.get("mac"))
+            if mac:
+                entry["mac"] = mac
+    by_mac = {norm_mac(b.get("mac")): bid for bid, b in BULBS.items() if b.get("mac")}
+    by_ip = {b["ip"]: bid for bid, b in BULBS.items()}
+    out = []
+    for e in found.values():
+        e["bulb"] = by_mac.get(e["mac"]) or by_ip.get(e["ip"])
+        e["name"] = BULBS[e["bulb"]]["name"] if e["bulb"] else None
+        out.append(e)
+    LAST_DISCOVERY.update({"t": time.time(), "found": sorted(out, key=lambda x: x["ip"])})
+    # a known bulb answering from a new address -> follow it
+    for e in out:
+        bid = by_mac.get(e["mac"])
+        if bid and BULBS[bid]["ip"] != e["ip"]:
+            old = BULBS[bid]["ip"]
+            BULBS[bid]["ip"] = e["ip"]
+            event(bid, "IP CHANGED", f"{old} -> {e['ip']} (found by MAC, saved)")
+            save_bulb_ips()
+    return LAST_DISCOVERY["found"]
+
+
+def save_bulb_ips():
+    try:
+        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            text = f.read()
+        data = json.loads(text)
+        for b in data["bulbs"]:
+            if b["id"] in BULBS:
+                b["ip"] = BULBS[b["id"]]["ip"]
+        out = ('{\n  "port": %d,\n  "bulbs": [\n' % data.get("port", 8080)
+               + ",\n".join("    " + json.dumps(b) for b in data["bulbs"])
+               + '\n  ],\n  "groups": [\n'
+               + ",\n".join("    " + json.dumps(g) for g in data.get("groups", []))
+               + "\n  ]\n}\n")
+        tmp = CONFIG_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(out)
+        os.replace(tmp, CONFIG_PATH)
+    except (OSError, ValueError, KeyError) as e:
+        event("server", "save failed", str(e))
+
+
+def reconnect(bid):
+    """Try hard to reach one bulb: a direct ping, then a network scan by MAC."""
+    event(bid, "RECONNECT", "requested from the app")
+
+    def ping():
+        if udp_command(bid, "get_device_brightness", source="reconnect") is not None:
+            poll_one(bid)
+            return True
+        return False
+
+    if ping():
+        return {"ok": True, "online": True, "ip": BULBS[bid]["ip"],
+                "message": f"{BULBS[bid]['name']} is responding"}
+    found = discover()
+    online = ping()
+    if online:
+        msg = f"{BULBS[bid]['name']} is back"
+    elif not any(e["bulb"] == bid for e in found):
+        msg = (f"{BULBS[bid]['name']} isn't on the network. If the wall switch is on, "
+               f"give it a minute to rejoin Wi-Fi. If it's flashing, it reset and needs pairing again.")
+    else:
+        msg = f"Found {BULBS[bid]['name']} but it isn't answering commands yet - try again shortly"
+    return {"ok": online, "online": online, "ip": BULBS[bid]["ip"], "message": msg}
+
+
 def poller():
     while True:
         if SHOW.running:
@@ -277,6 +392,12 @@ def poller():
             continue
         t0 = time.time()
         list(POOL.map(poll_one, BULBS))
+        offline = [b for b in BULBS if not CACHE[b]["online"] and CACHE[b]["last_seen"]]
+        if offline and time.time() - LAST_DISCOVERY["t"] > DISCOVERY_EVERY:
+            try:
+                discover()
+            except OSError:
+                pass
         time.sleep(max(0.5, POLL_INTERVAL - (time.time() - t0)))
 
 
@@ -351,6 +472,8 @@ def diag():
             "last_raw": st["last_raw"],
         })
     return {"uptime_s": int(now - STARTED), "poll_interval": POLL_INTERVAL,
+            "discovery": {"ago": round(now - LAST_DISCOVERY["t"]) if LAST_DISCOVERY["t"] else None,
+                          "found": LAST_DISCOVERY["found"]},
             "bulbs": bulbs, "events": list(EVENTS)[-200:][::-1]}
 
 
@@ -652,6 +775,13 @@ class Handler(BaseHTTPRequestHandler):
             if res is None:
                 return self.send_json({"error": "unknown scene"}, 404)
             return self.send_json({"ok": res})
+        if path.startswith("/api/bulbs/") and path.endswith("/reconnect"):
+            bid = path.split("/")[3]
+            if bid not in BULBS:
+                return self.send_json({"error": "unknown bulb"}, 404)
+            return self.send_json(reconnect(bid))
+        if path == "/api/discover":
+            return self.send_json({"found": discover()})
         if path.startswith("/api/bulbs/") or path.startswith("/api/groups/"):
             ACTIVE_SCENE["id"] = None
             SHOW.stop()   # touching a light ends the show (and restores everything first)
