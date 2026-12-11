@@ -6,8 +6,8 @@ Brings four Sengled Wi-Fi bulbs back after Sengled's cloud shutdown, controlled 
 
 | Name | Model | IP | MAC | Status |
 |------|-------|----|-----|--------|
-| Top Bunk | W12-N15 (likely) | 192.168.1.4 | (tool reported BC-17-B8-78-89-6D) | paired, UDP OK |
-| Lower Bunk | W12-N15 (likely) | 192.168.1.156 | (tool reported BC-17-B8-78-89-6D) | paired, UDP OK |
+| Top Bunk | W12-N15 | 192.168.1.4 | B0:CE:18:B6:23:15 | paired, UDP OK |
+| Lower Bunk | W12-N15 | 192.168.1.156 | B0:CE:18:B6:1E:1B | paired, UDP OK |
 | Desk Lamp | W31-N15 | 192.168.1.102 | E8:DB:84:FB:9F:3E | paired, UDP OK |
 | Hallway 1 | W31-N15 | 192.168.1.17 | E8:DB:84:FA:89:56 | paired |
 
@@ -30,3 +30,4 @@ Test pointing one W31 at a broker on Google Cloud so no home PC is needed.
 ## Notes
 - W31-N15 can be flashed (e.g. WLED); W12-N15 cannot — UDP control should work on both.
 - SengledTools: https://github.com/HamzaETTH/SengledTools
+Note: SengledTools misreports W12-N15 MACs as BC-17-B8-78-89-6D; real MACs are from the router.
