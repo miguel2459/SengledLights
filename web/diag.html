@@ -30,6 +30,8 @@
   .k-ONLINE,.k-recovered{color:var(--ok)}
   .k-NOTE{color:var(--warn);font-weight:600}
   .k-missed{color:var(--muted)}
+  .scanrow{display:grid;grid-template-columns:120px 1fr;gap:2px 10px;font-size:13px;padding:7px 2px;border-bottom:1px solid var(--line)}
+  .scanrow .mac{grid-column:2;color:var(--muted);font-size:12px}
 </style>
 </head>
 <body>
@@ -82,7 +84,7 @@ $("#mark").onclick = async ()=>{
 };
 function showScan(found, ago){
   $("#scanres").innerHTML = (ago!=null?`Last scan ${ago}s ago<br>`:"") + (found.length ? found.map(f=>
-    `<div class="ev"><span class="t">${esc(f.ip)}</span><span>${esc(f.name||"unknown")}</span><span class="sub">${esc(f.mac||"no MAC reported")}</span></div>`).join("")
+    `<div class="scanrow"><span class="sub">${esc(f.ip)}</span><b>${esc(f.name||"unknown bulb")}</b><span class="mac">${esc(f.mac||"no MAC reported")}</span></div>`).join("")
     : "No bulbs answered the broadcast.");
 }
 $("#scan").onclick = async ()=>{
