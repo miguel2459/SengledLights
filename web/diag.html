@@ -60,6 +60,8 @@ async function load(){
         <span>Unexpected changes</span><div>${b.unexpected_changes}</div>
         <span>MQTT state</span><div>${b.mqtt_state??"-"}</div>
         <span>Config state</span><div>${b.config_state??"-"}</div>
+        <span>Color shown</span><div>${esc(b.color_source)}</div>
+        <span>Unsupported</span><div>${esc((b.unsupported||[]).join(", ")||"none")}</div>
       </div>
       <details><summary>Firmware &amp; last raw replies</summary>
         <div>${esc(b.version||"version unknown")}</div>

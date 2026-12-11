@@ -94,6 +94,7 @@ def new_stats():
 
 
 STATS = {bid: new_stats() for bid in BULBS}
+UNSUPPORTED = {bid: set() for bid in BULBS}   # funcs a bulb's firmware doesn't know
 
 
 # --------------------------------------------------------------------------
@@ -144,6 +145,11 @@ def udp_command(bid, func, param=None, source="poll"):
                  "raw": raw[:600] if raw else None})
         if result is not None:
             return result
+        if raw is not None:
+            # bulb answered but refused (e.g. "function not find") - retrying won't help
+            if "function not find" in raw:
+                UNSUPPORTED[bid].add(func)
+            return None
     return None
 
 
@@ -154,7 +160,7 @@ def kelvin_to_device(kelvin):
 
 def read_state(bid):
     """Ask the bulb for its state. Returns dict or None if it didn't answer at all."""
-    status = udp_command(bid, "search_devices")
+    status = None if "search_devices" in UNSUPPORTED[bid] else udp_command(bid, "search_devices")
     bri = None
     binfo = udp_command(bid, "get_device_brightness")
     if binfo and "brightness" in binfo:
@@ -195,6 +201,27 @@ def read_state(bid):
 CACHE = {bid: {"online": False, "misses": 0, "last_seen": None, "last_cmd": 0,
                "polls": 0, "offline_spells": 0, "unexpected": 0} for bid in BULBS}
 CACHE_LOCK = threading.Lock()
+STATE_PATH = os.path.join(HERE, "state.json")
+REMEMBER = ("rgb", "kelvin", "mode")   # what we remember for bulbs that can't report color
+
+
+def load_remembered():
+    try:
+        with open(STATE_PATH, "r", encoding="utf-8") as f:
+            saved = json.load(f)
+        for bid, vals in saved.items():
+            if bid in CACHE:
+                CACHE[bid].update({k: v for k, v in vals.items() if k in REMEMBER})
+    except (OSError, ValueError):
+        pass
+
+
+def save_remembered():
+    data = {bid: {k: c[k] for k in REMEMBER if k in c} for bid, c in CACHE.items()}
+    tmp = STATE_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, STATE_PATH)
 POOL = ThreadPoolExecutor(max_workers=8)
 
 
@@ -278,6 +305,11 @@ def apply(bid, cmd):
             if "brightness" in cmd: c["brightness"] = int(cmd["brightness"])
             if "rgb" in cmd: c["rgb"], c["mode"] = list(cmd["rgb"]), "color"
             if "kelvin" in cmd: c["kelvin"], c["mode"] = int(cmd["kelvin"]), "white"
+        if ok and ("rgb" in cmd or "kelvin" in cmd):
+            try:
+                save_remembered()
+            except OSError:
+                pass
     return ok
 
 
@@ -306,6 +338,8 @@ def diag():
             "offline_spells": c["offline_spells"], "unexpected_changes": c["unexpected"],
             "mqtt_state": c.get("mqtt_state"), "config_state": c.get("config_state"),
             "version": c.get("version"),
+            "unsupported": sorted(UNSUPPORTED[bid]),
+            "color_source": "remembered (bulb can't report color)" if "search_devices" in UNSUPPORTED[bid] else "reported by bulb",
             "udp": {"sent": st["sent"], "ok": st["ok"], "timeouts": st["timeouts"], "errors": st["errors"],
                     "success_pct": round(100 * st["ok"] / st["sent"], 1) if st["sent"] else None,
                     "avg_ms": round(1000 * st["lat_sum"] / st["ok"]) if st["ok"] else None,
@@ -419,6 +453,7 @@ def main():
     print(f"  Diagnostics: http://{ip}:{port}/diag.html")
     print(f"  Logs:        {LOG_DIR}")
     print("-" * 60)
+    load_remembered()
     threading.Thread(target=poller, daemon=True).start()
     try:
         httpd.serve_forever()

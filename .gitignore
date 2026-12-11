@@ -5,3 +5,4 @@ __pycache__/
 tools/SengledTools/
 *.log
 logs/
+server/state.json
