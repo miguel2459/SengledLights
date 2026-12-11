@@ -272,6 +272,9 @@ def poll_one(bid):
 
 def poller():
     while True:
+        if SHOW.running:
+            time.sleep(1)
+            continue
         t0 = time.time()
         list(POOL.map(poll_one, BULBS))
         time.sleep(max(0.5, POLL_INTERVAL - (time.time() - t0)))
@@ -352,6 +355,229 @@ def diag():
 
 
 # --------------------------------------------------------------------------
+# Scenes (static looks, saved to the bulbs) - defined in scenes.json
+# --------------------------------------------------------------------------
+SCENES_PATH = os.path.join(HERE, "scenes.json")
+
+
+def load_scenes():
+    try:
+        with open(SCENES_PATH, "r", encoding="utf-8") as f:
+            return json.load(f).get("scenes", [])
+    except (OSError, ValueError):
+        return []
+
+
+def apply_scene(scene_id):
+    scene = next((s for s in load_scenes() if s["id"] == scene_id), None)
+    if not scene:
+        return None
+    jobs = []
+    for bid, cmd in scene.get("bulbs", {}).items():
+        if bid in BULBS:
+            c = dict(cmd)
+            if c.get("on") is not False:
+                c["on"] = True
+            jobs.append((bid, c))
+    results = list(POOL.map(lambda j: apply(*j), jobs))
+    event("scene", "SCENE", scene["name"])
+    return all(results)
+
+
+# --------------------------------------------------------------------------
+# Light shows - run on the server so the phone can sleep.
+# Uses the bulbs' temporary "PWM" mode where supported (not saved to the bulb),
+# so stopping a show snaps every light back to how it was.
+# --------------------------------------------------------------------------
+import colorsys
+import math
+import random
+
+SHOWS = [
+    {"id": "wave",    "name": "Color Wave", "desc": "All lights drift through the rainbow together"},
+    {"id": "chase",   "name": "Chase",      "desc": "A color travels light to light, then the next color"},
+    {"id": "breathe", "name": "Breathe",    "desc": "Slow pulse up and down in one color"},
+    {"id": "party",   "name": "Party",      "desc": "Every light a different random color on each beat"},
+]
+# order the chase travels through the apartment
+CHASE_ORDER = ["kitchen", "hallway-1", "desk-lamp", "lower-bunk", "top-bunk"]
+
+
+def hsv(h, s=1.0, v=1.0):
+    r, g, b = colorsys.hsv_to_rgb(h % 1.0, s, v)
+    return [int(r * 255), int(g * 255), int(b * 255)]
+
+
+class ShowRunner:
+    def __init__(self):
+        self.thread = None
+        self.stop_evt = threading.Event()
+        self.info = None          # {"id","speed","bulbs","color","started"}
+        self.modes = {}           # bulb -> "pwm" | "color"
+        self.sock = None
+        self.lock = threading.Lock()
+        self.packets = 0
+
+    @property
+    def running(self):
+        return self.thread is not None and self.thread.is_alive()
+
+    # -- sending ------------------------------------------------------------
+    def _blast(self, bid, func, param):
+        """Fire-and-forget UDP (don't wait for replies - keeps timing tight)."""
+        try:
+            self.sock.sendto(json.dumps({"func": func, "param": param}).encode(), (BULBS[bid]["ip"], BULB_PORT))
+            self.packets += 1
+        except OSError:
+            pass
+
+    def _drain(self):
+        try:
+            while True:
+                self.sock.recvfrom(4096)
+        except (BlockingIOError, OSError):
+            pass
+
+    def _set(self, bid, rgb, level=1.0):
+        """Show a color on one bulb. level 0..1 dims it."""
+        if self.modes.get(bid) == "pwm":
+            p = {k: int(round(v / 255 * 100 * level)) for k, v in zip("rgb", rgb)}
+            p["w"] = 0
+            self._blast(bid, "set_device_pwm", p)
+        else:
+            self._blast(bid, "set_device_color", {"red": rgb[0], "green": rgb[1], "blue": rgb[2]})
+
+    def _set_level_colormode(self, bid, level):
+        if self.modes.get(bid) == "color":
+            self._blast(bid, "set_device_brightness", {"brightness": max(1, int(level * 100))})
+
+    # -- lifecycle ----------------------------------------------------------
+    def start(self, show_id, speed=1.0, bulbs=None, color=None):
+        if show_id not in {s["id"] for s in SHOWS}:
+            return False
+        self.stop(restore=False)
+        ids = [b for b in (bulbs or list(BULBS)) if b in BULBS]
+        if not ids:
+            return False
+        # find out which bulbs support temporary PWM mode (one-time check)
+        def detect(bid):
+            if bid in self.modes:
+                return
+            with LOCKS[bid]:
+                r = udp_command(bid, "set_device_pwm", {"r": 0, "g": 0, "b": 0, "w": 0}, "show")
+            if r is not None:
+                self.modes[bid] = "pwm"
+            elif "set_device_pwm" in UNSUPPORTED[bid]:
+                self.modes[bid] = "color"
+            # timeout: leave undecided, use pwm this time
+        list(POOL.map(detect, ids))
+        for bid in ids:
+            self.modes.setdefault(bid, "pwm")
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.setblocking(False)
+        self.stop_evt.clear()
+        self.packets = 0
+        self.info = {"id": show_id, "speed": max(0.25, min(3.0, float(speed))), "bulbs": ids,
+                     "color": color or [255, 140, 20], "started": time.time()}
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+        modes = ", ".join(f"{BULBS[b]['name']}={self.modes[b]}" for b in ids)
+        event("show", "SHOW START", f"{show_id} x{self.info['speed']} ({modes})")
+        return True
+
+    def stop(self, restore=True):
+        if not self.running:
+            self.info = None
+            return False
+        self.stop_evt.set()
+        self.thread.join(timeout=3)
+        ids = self.info["bulbs"] if self.info else []
+        sid = self.info["id"] if self.info else "?"
+        self.thread, self.info = None, None
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        if restore:
+            list(POOL.map(self._restore, ids))
+        event("show", "SHOW STOP", f"{sid} - {self.packets} packets sent")
+        return True
+
+    def _restore(self, bid):
+        with CACHE_LOCK:
+            c = dict(CACHE[bid])
+        if c.get("on") is False:
+            apply(bid, {"on": False})
+            return
+        cmd = {"on": True}
+        if c.get("mode") == "color" and c.get("rgb"):
+            cmd["rgb"] = c["rgb"]
+        elif c.get("kelvin"):
+            cmd["kelvin"] = c["kelvin"]
+        if c.get("brightness"):
+            cmd["brightness"] = c["brightness"]
+        apply(bid, cmd)
+
+    def status(self):
+        if not self.running:
+            return None
+        i = dict(self.info)
+        i["elapsed"] = int(time.time() - i.pop("started"))
+        return i
+
+    # -- the shows ------------------------------------------------------------
+    def _run(self):
+        info = self.info
+        sid, speed, ids = info["id"], info["speed"], info["bulbs"]
+        t0 = time.time()
+        step = 0
+        chase_ids = [b for b in CHASE_ORDER if b in ids] + [b for b in ids if b not in CHASE_ORDER]
+        palette = [hsv(h) for h in (0.0, 0.08, 0.15, 0.33, 0.5, 0.62, 0.75, 0.88)]
+        party_last = {}
+        breathe_colored = False
+        while not self.stop_evt.is_set():
+            t = time.time() - t0
+            if sid == "wave":
+                # full rainbow every 20s at 1x
+                rgb = hsv(t * speed / 20.0)
+                for bid in ids:
+                    self._set(bid, rgb)
+                tick = 0.3
+            elif sid == "chase":
+                n = len(chase_ids)
+                color = palette[(step // n) % len(palette)]
+                self._set(chase_ids[step % n], color)
+                step += 1
+                tick = 0.6 / speed
+            elif sid == "breathe":
+                # one in-out breath every 6s at 1x, between 8% and 100%
+                level = 0.08 + 0.92 * (0.5 - 0.5 * math.cos(2 * math.pi * t * speed / 6.0))
+                for bid in ids:
+                    if self.modes.get(bid) == "pwm":
+                        self._set(bid, info["color"], level)
+                    else:
+                        if not breathe_colored:
+                            self._set(bid, info["color"])
+                        self._set_level_colormode(bid, level)
+                breathe_colored = True
+                tick = 0.25
+            elif sid == "party":
+                hues = random.sample(range(12), len(ids)) if len(ids) <= 12 else [random.randrange(12) for _ in ids]
+                for bid, h in zip(ids, hues):
+                    if party_last.get(bid) == h:
+                        h = (h + 3) % 12
+                    party_last[bid] = h
+                    self._set(bid, hsv(h / 12.0))
+                tick = 0.55 / speed
+            else:
+                break
+            self._drain()
+            self.stop_evt.wait(tick)
+
+
+SHOW = ShowRunner()
+
+# --------------------------------------------------------------------------
 # HTTP
 # --------------------------------------------------------------------------
 class Handler(BaseHTTPRequestHandler):
@@ -384,6 +610,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"bulbs": [public_bulb(b) for b in BULBS], "groups": CONFIG["groups"]})
         if path == "/api/diag":
             return self.send_json(diag())
+        if path == "/api/shows":
+            return self.send_json({"shows": SHOWS, "running": SHOW.status(),
+                                   "scenes": [{"id": x["id"], "name": x["name"], "preview": x.get("preview", [])}
+                                              for x in load_scenes()]})
         if path.startswith("/api/bulbs/"):
             bid = path.rsplit("/", 1)[-1]
             if bid not in BULBS:
@@ -396,6 +626,20 @@ class Handler(BaseHTTPRequestHandler):
         cmd = self.read_json()
         if cmd is None:
             return self.send_json({"error": "bad json"}, 400)
+        if path == "/api/shows/start":
+            ok = SHOW.start(cmd.get("show"), cmd.get("speed", 1.0), cmd.get("bulbs"), cmd.get("color"))
+            return self.send_json({"ok": ok, "running": SHOW.status()})
+        if path == "/api/shows/stop":
+            SHOW.stop()
+            return self.send_json({"ok": True, "running": None})
+        if path.startswith("/api/scenes/"):
+            SHOW.stop(restore=False)
+            res = apply_scene(path.rsplit("/", 1)[-1])
+            if res is None:
+                return self.send_json({"error": "unknown scene"}, 404)
+            return self.send_json({"ok": res})
+        if path.startswith("/api/bulbs/") or path.startswith("/api/groups/"):
+            SHOW.stop()   # touching a light ends the show (and restores everything first)
         if path.startswith("/api/bulbs/"):
             bid = path.rsplit("/", 1)[-1]
             if bid not in BULBS:

@@ -1,0 +1,55 @@
+{
+  "_help": "Each scene maps a bulb id to a command: rgb [r,g,b] 0-255 or kelvin 2000-6500, brightness 1-100, or {\"on\": false}. Bulbs not listed are left alone.",
+  "scenes": [
+    {
+      "id": "sunset", "name": "Sunset", "preview": ["#ff5000", "#ff2860", "#ff8a1e"],
+      "bulbs": {
+        "top-bunk":   {"rgb": [255, 80, 0],   "brightness": 70},
+        "lower-bunk": {"rgb": [255, 40, 10],  "brightness": 60},
+        "desk-lamp":  {"rgb": [255, 40, 120], "brightness": 60},
+        "hallway-1":  {"kelvin": 2200,        "brightness": 50},
+        "kitchen":    {"rgb": [255, 120, 20], "brightness": 60}
+      }
+    },
+    {
+      "id": "ocean", "name": "Ocean", "preview": ["#0050ff", "#00b4ff", "#00ffc8"],
+      "bulbs": {
+        "top-bunk":   {"rgb": [0, 80, 255],   "brightness": 70},
+        "lower-bunk": {"rgb": [0, 180, 255],  "brightness": 70},
+        "desk-lamp":  {"rgb": [0, 255, 200],  "brightness": 60},
+        "hallway-1":  {"rgb": [20, 40, 255],  "brightness": 50},
+        "kitchen":    {"rgb": [0, 140, 200],  "brightness": 60}
+      }
+    },
+    {
+      "id": "movie", "name": "Movie Night", "preview": ["#5000ff", "#2a1a10", "#111111"],
+      "bulbs": {
+        "top-bunk":   {"rgb": [80, 0, 255],   "brightness": 10},
+        "lower-bunk": {"rgb": [80, 0, 255],   "brightness": 10},
+        "desk-lamp":  {"kelvin": 2200,        "brightness": 5},
+        "hallway-1":  {"on": false},
+        "kitchen":    {"on": false}
+      }
+    },
+    {
+      "id": "cozy", "name": "Cozy", "preview": ["#ffc27a", "#ffb060", "#ffd29a"],
+      "bulbs": {
+        "top-bunk":   {"kelvin": 2700, "brightness": 60},
+        "lower-bunk": {"kelvin": 2700, "brightness": 60},
+        "desk-lamp":  {"kelvin": 2700, "brightness": 60},
+        "hallway-1":  {"kelvin": 2700, "brightness": 50},
+        "kitchen":    {"kelvin": 2700, "brightness": 60}
+      }
+    },
+    {
+      "id": "focus", "name": "Focus", "preview": ["#eaf2ff", "#ffffff", "#dbe9ff"],
+      "bulbs": {
+        "top-bunk":   {"kelvin": 5000, "brightness": 100},
+        "lower-bunk": {"kelvin": 5000, "brightness": 100},
+        "desk-lamp":  {"kelvin": 5000, "brightness": 100},
+        "hallway-1":  {"kelvin": 5000, "brightness": 100},
+        "kitchen":    {"kelvin": 5000, "brightness": 100}
+      }
+    }
+  ]
+}
