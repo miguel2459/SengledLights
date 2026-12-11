@@ -1,11 +1,17 @@
 """
-Sengled Lights - local control server.
+Sengled Lights - local control server (v2: background poller + diagnostics).
 
-Serves the phone web app (../web) and a small JSON API that sends UDP
-commands straight to the bulbs on port 9080. No cloud, no MQTT broker.
+Serves the phone web app (../web) and a JSON API that sends UDP commands
+straight to the bulbs on port 9080. No cloud.
 
-Run:  python server/sengled_server.py      (then open http://<PC-IP>:8080)
-Only uses the Python standard library.
+  python server/sengled_server.py     then open http://<PC-IP>:8080
+  Diagnostics page:                   http://<PC-IP>:8080/diag.html
+
+Logs (in ../logs):
+  events-YYYY-MM-DD.log   human-readable: offline/online, unexpected changes, MQTT state
+  udp-YYYY-MM-DD.jsonl    every UDP packet: bulb, func, latency, raw reply
+
+Standard library only.
 """
 
 import json
@@ -13,66 +19,131 @@ import os
 import socket
 import sys
 import threading
+import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 WEB_DIR = os.path.join(ROOT, "web")
+LOG_DIR = os.path.join(ROOT, "logs")
 CONFIG_PATH = os.path.join(HERE, "bulbs.json")
+os.makedirs(LOG_DIR, exist_ok=True)
 
 BULB_PORT = 9080
-UDP_TIMEOUT = 1.5   # seconds per attempt
-UDP_RETRIES = 2     # bulbs sometimes miss the first packet
+UDP_TIMEOUT = 1.2        # seconds per attempt
+UDP_RETRIES = 2          # bulbs sometimes miss a packet
+POLL_INTERVAL = 5        # seconds between background status checks
+OFFLINE_AFTER = 3        # consecutive missed polls before we call a bulb offline
+COMMAND_QUIET = 5        # seconds after a command during which state changes are "expected"
 
 MIME = {
-    ".html": "text/html; charset=utf-8",
-    ".js": "application/javascript; charset=utf-8",
-    ".css": "text/css; charset=utf-8",
-    ".json": "application/json; charset=utf-8",
-    ".webmanifest": "application/manifest+json",
-    ".png": "image/png",
-    ".svg": "image/svg+xml",
-    ".ico": "image/x-icon",
+    ".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8",
+    ".webmanifest": "application/manifest+json", ".png": "image/png",
+    ".svg": "image/svg+xml", ".ico": "image/x-icon",
 }
 
 
 # --------------------------------------------------------------------------
 # Config
 # --------------------------------------------------------------------------
-def load_config():
-    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-        cfg = json.load(f)
-    cfg.setdefault("port", 8080)
-    cfg.setdefault("groups", [])
-    return cfg
-
-
-CONFIG = load_config()
+with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+    CONFIG = json.load(f)
+CONFIG.setdefault("port", 8080)
+CONFIG.setdefault("groups", [])
 BULBS = {b["id"]: b for b in CONFIG["bulbs"]}
-# one lock per bulb so two phones tapping at once don't interleave packets
 LOCKS = {bid: threading.Lock() for bid in BULBS}
+STARTED = time.time()
+
+
+# --------------------------------------------------------------------------
+# Logging / observation
+# --------------------------------------------------------------------------
+LOG_LOCK = threading.Lock()
+EVENTS = deque(maxlen=500)
+
+
+def _today():
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def log_udp(entry):
+    with LOG_LOCK:
+        with open(os.path.join(LOG_DIR, f"udp-{_today()}.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+
+
+def event(bid, kind, detail=""):
+    ts = time.time()
+    name = BULBS[bid]["name"] if bid in BULBS else bid
+    EVENTS.append({"t": ts, "bulb": bid, "name": name, "kind": kind, "detail": detail})
+    line = f"{datetime.fromtimestamp(ts).strftime('%H:%M:%S')}  {name:<12} {kind:<18} {detail}"
+    print(line)
+    with LOG_LOCK:
+        with open(os.path.join(LOG_DIR, f"events-{_today()}.log"), "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+
+def new_stats():
+    return {"sent": 0, "ok": 0, "timeouts": 0, "errors": 0, "lat_sum": 0.0, "lat_max": 0.0,
+            "last_raw": {}, "last_ok": None}
+
+
+STATS = {bid: new_stats() for bid in BULBS}
 
 
 # --------------------------------------------------------------------------
 # UDP protocol
 # --------------------------------------------------------------------------
-def udp_command(ip, func, param=None):
-    """Send {"func":..., "param":...} to the bulb. Returns the 'result' dict or None."""
+def udp_command(bid, func, param=None, source="poll"):
+    """Send {"func","param"} to a bulb. Returns its 'result' dict, or None."""
+    ip = BULBS[bid]["ip"]
+    st = STATS[bid]
     payload = json.dumps({"func": func, "param": param or {}}).encode("utf-8")
-    for _ in range(UDP_RETRIES):
+    for attempt in range(1, UDP_RETRIES + 1):
+        t0 = time.time()
+        raw, outcome, result = None, "timeout", None
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.settimeout(UDP_TIMEOUT)
             try:
                 s.sendto(payload, (ip, BULB_PORT))
                 data, _ = s.recvfrom(4096)
-                resp = json.loads(data.decode("utf-8", "replace"))
-                result = resp.get("result") if isinstance(resp, dict) else None
-                if isinstance(result, dict) and result.get("ret") == 0:
-                    return result
-            except (socket.timeout, OSError, ValueError):
-                pass
+                raw = data.decode("utf-8", "replace")
+                resp = json.loads(raw)
+                r = resp.get("result") if isinstance(resp, dict) else None
+                # some firmware omits "ret" on success - treat missing ret as ok
+                if isinstance(r, dict) and r.get("ret", 0) == 0:
+                    outcome, result = "ok", r
+                else:
+                    outcome = "rejected"
+            except socket.timeout:
+                outcome = "timeout"
+            except ValueError:
+                outcome = "bad_json"
+            except OSError as e:
+                outcome = f"oserror:{e.errno}"
+        lat = round(time.time() - t0, 3)
+        st["sent"] += 1
+        if outcome == "ok":
+            st["ok"] += 1
+            st["lat_sum"] += lat
+            st["lat_max"] = max(st["lat_max"], lat)
+            st["last_ok"] = time.time()
+        elif outcome == "timeout":
+            st["timeouts"] += 1
+        else:
+            st["errors"] += 1
+        if raw is not None:
+            st["last_raw"][func] = raw[:600]
+        log_udp({"t": round(t0, 3), "bulb": bid, "func": func, "param": param or {},
+                 "src": source, "try": attempt, "outcome": outcome, "lat": lat,
+                 "raw": raw[:600] if raw else None})
+        if result is not None:
+            return result
     return None
 
 
@@ -81,89 +152,179 @@ def kelvin_to_device(kelvin):
     return max(1, min(100, int(1 + (kelvin - 2000) / 4500 * 99)))
 
 
-def device_to_kelvin(value):
-    return int(2000 + (max(1, min(100, value)) - 1) / 99 * 4500)
-
-
-def read_state(bulb):
-    """Ask the bulb for its current state."""
-    ip = bulb["ip"]
-    status = udp_command(ip, "search_devices")
-    if status is None:
-        return {"online": False}
-
-    def ch(name):
-        c = status.get(name) or status.get(name.lower()) or {}
-        return c.get("value", 0) or 0, c.get("freq", 1)
-
-    r, rf = ch("R")
-    g, gf = ch("G")
-    b, bf = ch("B")
-    w, wf = ch("W")
-    on = any(f == 0 for f in (rf, gf, bf, wf))
-
+def read_state(bid):
+    """Ask the bulb for its state. Returns dict or None if it didn't answer at all."""
+    status = udp_command(bid, "search_devices")
     bri = None
-    binfo = udp_command(ip, "get_device_brightness")
+    binfo = udp_command(bid, "get_device_brightness")
     if binfo and "brightness" in binfo:
         try:
             bri = int(binfo["brightness"])
         except (TypeError, ValueError):
-            bri = None
-    if bri is None:
-        bri = min(100, max(r, g, b, w)) if on else 0
+            pass
+    if status is None and binfo is None:
+        return None
 
-    state = {"online": True, "on": on, "brightness": bri}
-    if w > 0:
-        state["mode"] = "white"
-    elif max(r, g, b) > 0:
-        m = max(r, g, b, 1)
-        state["mode"] = "color"
-        state["rgb"] = [int(r / m * 255), int(g / m * 255), int(b / m * 255)]
+    state = {"online": True}
+    if status:
+        def ch(name):
+            c = status.get(name) or status.get(name.lower()) or {}
+            return (c.get("value", 0) or 0), c.get("freq", 1)
+        r, rf = ch("R"); g, gf = ch("G"); b, bf = ch("B"); w, wf = ch("W")
+        has_channels = any(k in status for k in ("R", "G", "B", "W", "w"))
+        if has_channels:
+            state["on"] = any(f == 0 for f in (rf, gf, bf, wf))
+            if w > 0:
+                state["mode"] = "white"
+            elif max(r, g, b) > 0:
+                m = max(r, g, b, 1)
+                state["mode"] = "color"
+                state["rgb"] = [int(r / m * 255), int(g / m * 255), int(b / m * 255)]
+        for k in ("mqtt_state", "config_state", "bind_state", "version"):
+            if k in status:
+                state[k] = status[k]
+    if bri is not None:
+        state["brightness"] = bri
+        state.setdefault("on", bri > 0)
     return state
 
 
-def apply(bulb, cmd):
-    """cmd keys (all optional): on (bool), brightness (1-100), rgb [r,g,b], kelvin."""
-    ip = bulb["ip"]
-    ok = True
-    with LOCKS[bulb["id"]]:
-        if cmd.get("on") is False:
-            return udp_command(ip, "set_device_switch", {"switch": 0}) is not None
-
-        if "rgb" in cmd:
-            r, g, b = [max(0, min(255, int(v))) for v in cmd["rgb"]]
-            ok &= udp_command(ip, "set_device_color", {"red": r, "green": g, "blue": b}) is not None
-        elif "kelvin" in cmd:
-            ok &= udp_command(ip, "set_device_colortemp",
-                              {"colorTemperature": kelvin_to_device(cmd["kelvin"])}) is not None
-
-        if "brightness" in cmd:
-            bri = max(1, min(100, int(cmd["brightness"])))
-            ok &= udp_command(ip, "set_device_brightness", {"brightness": bri}) is not None
-
-        if cmd.get("on") is True or not any(k in cmd for k in ("rgb", "kelvin", "brightness")):
-            ok &= udp_command(ip, "set_device_switch", {"switch": 1}) is not None
-    return ok
-
-
+# --------------------------------------------------------------------------
+# Background poller: one place that talks to bulbs, phones just read the cache
+# --------------------------------------------------------------------------
+CACHE = {bid: {"online": False, "misses": 0, "last_seen": None, "last_cmd": 0,
+               "polls": 0, "offline_spells": 0, "unexpected": 0} for bid in BULBS}
+CACHE_LOCK = threading.Lock()
 POOL = ThreadPoolExecutor(max_workers=8)
 
 
-def public_bulb(b, state):
-    return {"id": b["id"], "name": b["name"], "model": b.get("model", ""),
-            "room": b.get("room", ""), **state}
+def poll_one(bid):
+    with LOCKS[bid]:
+        s = read_state(bid)
+    now = time.time()
+    with CACHE_LOCK:
+        c = CACHE[bid]
+        c["polls"] += 1
+        if s is None:
+            c["misses"] += 1
+            if c["online"] and c["misses"] >= OFFLINE_AFTER:
+                c["online"] = False
+                c["offline_spells"] += 1
+                event(bid, "OFFLINE", f"no reply to {c['misses']} polls in a row")
+            elif c["misses"] == 1 and c["online"]:
+                event(bid, "missed poll", "")
+            return
+        was_seen = c["last_seen"]
+        gap = now - was_seen if was_seen else 0
+        if not c["online"]:
+            event(bid, "ONLINE", f"after {int(gap)}s silent" if was_seen else "first contact")
+        elif c["misses"] > 0:
+            event(bid, "recovered", f"after {c['misses']} missed poll(s)")
+        quiet = (now - c["last_cmd"]) < COMMAND_QUIET
+        if c["online"] and not quiet and c.get("polls", 0) > 1:
+            changes = []
+            if "on" in s and "on" in c and s["on"] != c["on"]:
+                changes.append(f"power {'ON' if s['on'] else 'OFF'}")
+            if "brightness" in s and "brightness" in c and abs(s["brightness"] - c["brightness"]) > 2:
+                changes.append(f"brightness {c['brightness']}->{s['brightness']}")
+            if changes:
+                c["unexpected"] += 1
+                event(bid, "UNEXPECTED CHANGE", ", ".join(changes) + " (nobody sent a command)")
+        for k in ("mqtt_state", "config_state", "version"):
+            if k in s and c.get(k) != s[k]:
+                if k in c:
+                    event(bid, f"{k} changed", f"{c[k]} -> {s[k]}")
+                else:
+                    event(bid, k, str(s[k]))
+        c.update(s)
+        c["online"] = True
+        c["misses"] = 0
+        c["last_seen"] = now
+
+
+def poller():
+    while True:
+        t0 = time.time()
+        list(POOL.map(poll_one, BULBS))
+        time.sleep(max(0.5, POLL_INTERVAL - (time.time() - t0)))
+
+
+def apply(bid, cmd):
+    """cmd keys (all optional): on (bool), brightness (1-100), rgb [r,g,b], kelvin."""
+    ok = True
+    with CACHE_LOCK:
+        CACHE[bid]["last_cmd"] = time.time()
+    with LOCKS[bid]:
+        if cmd.get("on") is False:
+            ok = udp_command(bid, "set_device_switch", {"switch": 0}, "cmd") is not None
+        else:
+            if "rgb" in cmd:
+                r, g, b = [max(0, min(255, int(v))) for v in cmd["rgb"]]
+                ok &= udp_command(bid, "set_device_color", {"red": r, "green": g, "blue": b}, "cmd") is not None
+            elif "kelvin" in cmd:
+                ok &= udp_command(bid, "set_device_colortemp",
+                                  {"colorTemperature": kelvin_to_device(cmd["kelvin"])}, "cmd") is not None
+            if "brightness" in cmd:
+                bri = max(1, min(100, int(cmd["brightness"])))
+                ok &= udp_command(bid, "set_device_brightness", {"brightness": bri}, "cmd") is not None
+            if cmd.get("on") is True or not any(k in cmd for k in ("rgb", "kelvin", "brightness")):
+                ok &= udp_command(bid, "set_device_switch", {"switch": 1}, "cmd") is not None
+    with CACHE_LOCK:
+        c = CACHE[bid]
+        c["last_cmd"] = time.time()
+        if ok:
+            c["online"], c["misses"], c["last_seen"] = True, 0, time.time()
+            c["on"] = cmd.get("on") is not False
+            if "brightness" in cmd: c["brightness"] = int(cmd["brightness"])
+            if "rgb" in cmd: c["rgb"], c["mode"] = list(cmd["rgb"]), "color"
+            if "kelvin" in cmd: c["kelvin"], c["mode"] = int(cmd["kelvin"]), "white"
+    return ok
+
+
+def public_bulb(bid):
+    b = BULBS[bid]
+    with CACHE_LOCK:
+        c = dict(CACHE[bid])
+    out = {"id": bid, "name": b["name"], "model": b.get("model", ""), "room": b.get("room", "")}
+    for k in ("online", "on", "brightness", "rgb", "mode", "kelvin"):
+        if k in c:
+            out[k] = c[k]
+    return out
+
+
+def diag():
+    now = time.time()
+    bulbs = []
+    for bid, b in BULBS.items():
+        with CACHE_LOCK:
+            c = dict(CACHE[bid])
+        st = STATS[bid]
+        bulbs.append({
+            "id": bid, "name": b["name"], "ip": b["ip"], "model": b.get("model"),
+            "online": c["online"], "misses": c["misses"], "polls": c["polls"],
+            "last_seen_ago": round(now - c["last_seen"], 1) if c["last_seen"] else None,
+            "offline_spells": c["offline_spells"], "unexpected_changes": c["unexpected"],
+            "mqtt_state": c.get("mqtt_state"), "config_state": c.get("config_state"),
+            "version": c.get("version"),
+            "udp": {"sent": st["sent"], "ok": st["ok"], "timeouts": st["timeouts"], "errors": st["errors"],
+                    "success_pct": round(100 * st["ok"] / st["sent"], 1) if st["sent"] else None,
+                    "avg_ms": round(1000 * st["lat_sum"] / st["ok"]) if st["ok"] else None,
+                    "max_ms": round(1000 * st["lat_max"])},
+            "last_raw": st["last_raw"],
+        })
+    return {"uptime_s": int(now - STARTED), "poll_interval": POLL_INTERVAL,
+            "bulbs": bulbs, "events": list(EVENTS)[-200:][::-1]}
 
 
 # --------------------------------------------------------------------------
 # HTTP
 # --------------------------------------------------------------------------
 class Handler(BaseHTTPRequestHandler):
-    server_version = "SengledLocal/1.0"
+    server_version = "SengledLocal/2.0"
 
     def log_message(self, fmt, *args):
-        sys.stderr.write("%s  %s\n" % (self.address_string(), fmt % args))
+        pass  # keep the console for bulb events
 
-    # -- helpers
     def send_json(self, obj, code=200):
         body = json.dumps(obj).encode("utf-8")
         self.send_response(code)
@@ -182,18 +343,17 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return None
 
-    # -- routes
     def do_GET(self):
         path = urlparse(self.path).path
         if path == "/api/bulbs":
-            states = list(POOL.map(read_state, BULBS.values()))
-            bulbs = [public_bulb(b, s) for b, s in zip(BULBS.values(), states)]
-            return self.send_json({"bulbs": bulbs, "groups": CONFIG["groups"]})
+            return self.send_json({"bulbs": [public_bulb(b) for b in BULBS], "groups": CONFIG["groups"]})
+        if path == "/api/diag":
+            return self.send_json(diag())
         if path.startswith("/api/bulbs/"):
             bid = path.rsplit("/", 1)[-1]
             if bid not in BULBS:
                 return self.send_json({"error": "unknown bulb"}, 404)
-            return self.send_json(public_bulb(BULBS[bid], read_state(BULBS[bid])))
+            return self.send_json(public_bulb(bid))
         return self.serve_static(path)
 
     def do_POST(self):
@@ -201,13 +361,11 @@ class Handler(BaseHTTPRequestHandler):
         cmd = self.read_json()
         if cmd is None:
             return self.send_json({"error": "bad json"}, 400)
-
         if path.startswith("/api/bulbs/"):
             bid = path.rsplit("/", 1)[-1]
             if bid not in BULBS:
                 return self.send_json({"error": "unknown bulb"}, 404)
-            return self.send_json({"ok": apply(BULBS[bid], cmd)})
-
+            return self.send_json({"ok": apply(bid, cmd)})
         if path.startswith("/api/groups/"):
             gid = path.rsplit("/", 1)[-1]
             if gid == "all":
@@ -217,9 +375,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not grp:
                     return self.send_json({"error": "unknown group"}, 404)
                 ids = [i for i in grp["bulbs"] if i in BULBS]
-            results = list(POOL.map(lambda i: apply(BULBS[i], cmd), ids))
+            results = list(POOL.map(lambda i: apply(i, cmd), ids))
             return self.send_json({"ok": all(results), "results": dict(zip(ids, results))})
-
+        if path == "/api/mark":
+            note = (cmd or {}).get("note", "user saw something")
+            event("you", "NOTE", note)
+            return self.send_json({"ok": True})
         self.send_json({"error": "not found"}, 404)
 
     def serve_static(self, path):
@@ -252,9 +413,13 @@ def local_ip():
 def main():
     port = int(CONFIG["port"])
     httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
-    print(f"Sengled Lights running - open http://{local_ip()}:{port} on your phone")
-    for b in BULBS.values():
-        print(f"  {b['name']:<12} {b['ip']}")
+    ip = local_ip()
+    print(f"Sengled Lights running")
+    print(f"  App:         http://{ip}:{port}")
+    print(f"  Diagnostics: http://{ip}:{port}/diag.html")
+    print(f"  Logs:        {LOG_DIR}")
+    print("-" * 60)
+    threading.Thread(target=poller, daemon=True).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

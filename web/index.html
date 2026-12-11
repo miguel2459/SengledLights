@@ -71,7 +71,7 @@
 </head>
 <body>
 <header>
-  <div><h1>Lights</h1><div class="sub" id="sub">Connecting…</div></div>
+  <div><h1>Lights</h1><div class="sub"><span id="sub">Connecting…</span> · <a href="diag.html" style="color:inherit">diagnostics</a></div></div>
   <div class="allbtns">
     <button class="pill" data-all="on">All on</button>
     <button class="pill" data-all="off">All off</button>
@@ -175,7 +175,7 @@ function targets(el){
 }
 
 async function send(el, cmd, quiet){
-  busyUntil = Date.now() + 2500;
+  busyUntil = Date.now() + 1500;
   // optimistic update
   targets(el).forEach(id=>{
     const b = bulbs.find(x=>x.id===id); if(!b) return;
@@ -243,7 +243,7 @@ document.querySelectorAll("[data-all]").forEach(b=>b.onclick=()=>{
   const el = $('#groups [data-id="all"]'); if(el) send(el,{on:b.dataset.all==="on"});
 });
 document.addEventListener("visibilitychange", refresh);
-refresh(); setInterval(refresh, 8000);
+refresh(); setInterval(refresh, 4000);
 </script>
 </body>
 </html>

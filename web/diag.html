@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<title>Lights · Diagnostics</title>
+<style>
+  :root{--bg:#0f1115;--card:#181b22;--line:#2a2f3a;--text:#eef0f4;--muted:#8b93a3;--ok:#3ccf8e;--bad:#ff5d5d;--warn:#ffb547}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    padding:calc(env(safe-area-inset-top) + 12px) 14px calc(env(safe-area-inset-bottom) + 24px)}
+  a{color:var(--warn)}
+  header{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+  h1{font-size:24px;margin:0}
+  .sub{color:var(--muted);font-size:13px}
+  .mark{width:100%;padding:14px;border-radius:14px;border:0;background:var(--warn);color:#111;font-weight:700;font-size:16px;margin:6px 0 16px}
+  .card{background:var(--card);border-radius:14px;padding:12px 14px;margin-bottom:10px}
+  .top{display:flex;justify-content:space-between;align-items:baseline}
+  .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:var(--ok)}
+  .off .dot{background:var(--bad)}
+  .kv{display:grid;grid-template-columns:1fr 1fr;gap:2px 12px;font-size:13px;margin-top:8px}
+  .kv span{color:var(--muted)}
+  details{margin-top:8px;font-size:12px;color:var(--muted)}
+  pre{white-space:pre-wrap;word-break:break-all;background:#0b0d11;padding:8px;border-radius:8px;font-size:11px}
+  h2{font-size:13px;text-transform:uppercase;letter-spacing:.8px;color:var(--muted);margin:20px 2px 8px}
+  .ev{display:grid;grid-template-columns:62px 92px 1fr;gap:6px;font-size:13px;padding:7px 2px;border-bottom:1px solid var(--line)}
+  .ev .t{color:var(--muted);font-variant-numeric:tabular-nums}
+  .k-OFFLINE,.k-UNEXPECTED{color:var(--bad);font-weight:600}
+  .k-ONLINE,.k-recovered{color:var(--ok)}
+  .k-NOTE{color:var(--warn);font-weight:600}
+  .k-missed{color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Diagnostics</h1><div class="sub" id="sub">Loading…</div></div>
+  <a href="/">← Lights</a>
+</header>
+<button class="mark" id="mark">I just saw a light flash</button>
+<div id="bulbs"></div>
+<h2>Events (newest first)</h2>
+<div id="events"></div>
+<script>
+const $=s=>document.querySelector(s);
+const fmt=t=>new Date(t*1000).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
+function esc(s){return String(s??"").replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]))}
+async function load(){
+  let d; try{ d = await (await fetch("/api/diag")).json() }catch(e){ $("#sub").textContent="Can't reach the server"; return }
+  $("#sub").textContent = `Server up ${Math.floor(d.uptime_s/60)} min · polling every ${d.poll_interval}s`;
+  $("#bulbs").innerHTML = d.bulbs.map(b=>`
+    <div class="card ${b.online?"":"off"}">
+      <div class="top"><b><span class="dot"></span>${esc(b.name)}</b><span class="sub">${esc(b.ip)} · ${esc(b.model)}</span></div>
+      <div class="kv">
+        <span>Last reply</span><div>${b.last_seen_ago==null?"never":b.last_seen_ago+"s ago"}</div>
+        <span>UDP success</span><div>${b.udp.success_pct??"-"}% (${b.udp.ok}/${b.udp.sent})</div>
+        <span>Timeouts</span><div>${b.udp.timeouts}</div>
+        <span>Latency</span><div>${b.udp.avg_ms??"-"} ms avg · ${b.udp.max_ms} max</div>
+        <span>Offline spells</span><div>${b.offline_spells}</div>
+        <span>Unexpected changes</span><div>${b.unexpected_changes}</div>
+        <span>MQTT state</span><div>${b.mqtt_state??"-"}</div>
+        <span>Config state</span><div>${b.config_state??"-"}</div>
+      </div>
+      <details><summary>Firmware &amp; last raw replies</summary>
+        <div>${esc(b.version||"version unknown")}</div>
+        <pre>${esc(JSON.stringify(b.last_raw,null,1))}</pre>
+      </details>
+    </div>`).join("");
+  $("#events").innerHTML = d.events.length ? d.events.map(e=>`
+    <div class="ev"><span class="t">${fmt(e.t)}</span><span>${esc(e.name)}</span>
+    <span class="k-${esc(e.kind.split(" ")[0])}">${esc(e.kind)} <span class="sub">${esc(e.detail)}</span></span></div>`).join("")
+    : `<div class="sub">No events yet.</div>`;
+}
+$("#mark").onclick = async ()=>{
+  await fetch("/api/mark",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({note:"saw a flash"})});
+  load();
+};
+load(); setInterval(load, 4000);
+</script>
+</body>
+</html>
