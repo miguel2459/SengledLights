@@ -36,3 +36,10 @@ Note: SengledTools misreports W12-N15 MACs as BC-17-B8-78-89-6D; real MACs are f
 ## Firmware differences (from tools/probe.py)
 - **W12-N15** (bunks, fw V1.0.0.6): `search_devices` works → reports on/off, RGB/white channels, brightness, mqtt_state.
 - **W31-N15** (desk, hallway, kitchen, fw V1.0.0.7): `search_devices` = "function not find". Only `get_device_brightness` reads back, and it stays unchanged when switched off. The server remembers last commanded on/off + color for these (server/state.json).
+
+## Running on the Android phone (current setup)
+Server runs on a Stratus C8 (Android 13) in Termux at **http://192.168.1.200:8080**, auto-starting on boot via Termux:Boot (~2 min after power-on).
+- Update after pushing changes from the PC: `bash SengledLights/tools/android/update.sh`
+- Restart / stop: `tools/android/start.sh` / `tools/android/stop.sh`
+- Termux + Termux:Boot battery set to Unrestricted; Wi-Fi uses device MAC so the IP reservation holds.
+- If Termux says "None of the mirrors are accessible", run `termux-change-repo` and pick a single mirror.
