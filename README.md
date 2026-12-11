@@ -32,3 +32,7 @@ Test pointing one W31 at a broker on Google Cloud so no home PC is needed.
 - W31-N15 can be flashed (e.g. WLED); W12-N15 cannot — UDP control should work on both.
 - SengledTools: https://github.com/HamzaETTH/SengledTools
 Note: SengledTools misreports W12-N15 MACs as BC-17-B8-78-89-6D; real MACs are from the router.
+
+## Firmware differences (from tools/probe.py)
+- **W12-N15** (bunks, fw V1.0.0.6): `search_devices` works → reports on/off, RGB/white channels, brightness, mqtt_state.
+- **W31-N15** (desk, hallway, kitchen, fw V1.0.0.7): `search_devices` = "function not find". Only `get_device_brightness` reads back, and it stays unchanged when switched off. The server remembers last commanded on/off + color for these (server/state.json).

@@ -191,7 +191,8 @@ def read_state(bid):
                 state[k] = status[k]
     if bri is not None:
         state["brightness"] = bri
-        state.setdefault("on", bri > 0)
+        # NOTE: W31 firmware keeps reporting its brightness while switched off, so
+        # brightness can't tell us on/off. Those bulbs keep the last commanded on/off.
     return state
 
 
@@ -202,7 +203,7 @@ CACHE = {bid: {"online": False, "misses": 0, "last_seen": None, "last_cmd": 0,
                "polls": 0, "offline_spells": 0, "unexpected": 0} for bid in BULBS}
 CACHE_LOCK = threading.Lock()
 STATE_PATH = os.path.join(HERE, "state.json")
-REMEMBER = ("rgb", "kelvin", "mode")   # what we remember for bulbs that can't report color
+REMEMBER = ("on", "rgb", "kelvin", "mode")   # what we remember for bulbs that can't report it
 
 
 def load_remembered():
@@ -305,7 +306,7 @@ def apply(bid, cmd):
             if "brightness" in cmd: c["brightness"] = int(cmd["brightness"])
             if "rgb" in cmd: c["rgb"], c["mode"] = list(cmd["rgb"]), "color"
             if "kelvin" in cmd: c["kelvin"], c["mode"] = int(cmd["kelvin"]), "white"
-        if ok and ("rgb" in cmd or "kelvin" in cmd):
+        if ok:
             try:
                 save_remembered()
             except OSError:
