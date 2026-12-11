@@ -417,6 +417,7 @@ class ShowRunner:
         self.sock = None
         self.lock = threading.Lock()
         self.packets = 0
+        self.last_sent = {}
 
     @property
     def running(self):
@@ -443,6 +444,10 @@ class ShowRunner:
         if self.modes.get(bid) == "pwm":
             p = {k: int(round(v / 255 * 100 * level)) for k, v in zip("rgb", rgb)}
             p["w"] = 0
+            key = (p["r"], p["g"], p["b"])
+            if self.last_sent.get(bid) == key:
+                return            # nothing changed - don't spam the bulb
+            self.last_sent[bid] = key
             self._blast(bid, "set_device_pwm", p)
         else:
             self._blast(bid, "set_device_color", {"red": rgb[0], "green": rgb[1], "blue": rgb[2]})
@@ -477,6 +482,7 @@ class ShowRunner:
         self.sock.setblocking(False)
         self.stop_evt.clear()
         self.packets = 0
+        self.last_sent = {}
         self.info = {"id": show_id, "speed": max(0.25, min(3.0, float(speed))), "bulbs": ids,
                      "color": color or [255, 140, 20], "started": time.time()}
         self.thread = threading.Thread(target=self._run, daemon=True)
@@ -542,7 +548,7 @@ class ShowRunner:
                 rgb = hsv(t * speed / 20.0)
                 for bid in ids:
                     self._set(bid, rgb)
-                tick = 0.3
+                tick = 0.1
             elif sid == "chase":
                 n = len(chase_ids)
                 color = palette[(step // n) % len(palette)]
@@ -550,8 +556,13 @@ class ShowRunner:
                 step += 1
                 tick = 0.6 / speed
             elif sid == "breathe":
-                # one in-out breath every 6s at 1x, between 8% and 100%
-                level = 0.08 + 0.92 * (0.5 - 0.5 * math.cos(2 * math.pi * t * speed / 6.0))
+                # one in-out breath every 8s at 1x. Eyes see brightness on a curve, so we
+                # ease through a perceptual range and convert to PWM duty with gamma 2.2.
+                # The floor stays above ~12% duty because the bulbs only take whole
+                # percent steps - lower than that the steps become visible jumps.
+                wave = 0.5 - 0.5 * math.cos(2 * math.pi * t * speed / 8.0)
+                perceived = 0.38 + 0.62 * wave
+                level = perceived ** 2.2
                 for bid in ids:
                     if self.modes.get(bid) == "pwm":
                         self._set(bid, info["color"], level)
@@ -560,7 +571,7 @@ class ShowRunner:
                             self._set(bid, info["color"])
                         self._set_level_colormode(bid, level)
                 breathe_colored = True
-                tick = 0.25
+                tick = 0.07
             elif sid == "party":
                 hues = random.sample(range(12), len(ids)) if len(ids) <= 12 else [random.randrange(12) for _ in ids]
                 for bid, h in zip(ids, hues):
