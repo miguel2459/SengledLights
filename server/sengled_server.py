@@ -358,6 +358,7 @@ def diag():
 # Scenes (static looks, saved to the bulbs) - defined in scenes.json
 # --------------------------------------------------------------------------
 SCENES_PATH = os.path.join(HERE, "scenes.json")
+ACTIVE_SCENE = {"id": None}   # cleared by any other light change
 
 
 def load_scenes():
@@ -380,6 +381,7 @@ def apply_scene(scene_id):
                 c["on"] = True
             jobs.append((bid, c))
     results = list(POOL.map(lambda j: apply(*j), jobs))
+    ACTIVE_SCENE["id"] = scene["id"]
     event("scene", "SCENE", scene["name"])
     return all(results)
 
@@ -622,7 +624,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/diag":
             return self.send_json(diag())
         if path == "/api/shows":
-            return self.send_json({"shows": SHOWS, "running": SHOW.status(),
+            return self.send_json({"shows": SHOWS, "running": SHOW.status(), "active_scene": ACTIVE_SCENE["id"],
                                    "scenes": [{"id": x["id"], "name": x["name"], "preview": x.get("preview", [])}
                                               for x in load_scenes()]})
         if path.startswith("/api/bulbs/"):
@@ -638,6 +640,7 @@ class Handler(BaseHTTPRequestHandler):
         if cmd is None:
             return self.send_json({"error": "bad json"}, 400)
         if path == "/api/shows/start":
+            ACTIVE_SCENE["id"] = None
             ok = SHOW.start(cmd.get("show"), cmd.get("speed", 1.0), cmd.get("bulbs"), cmd.get("color"))
             return self.send_json({"ok": ok, "running": SHOW.status()})
         if path == "/api/shows/stop":
@@ -650,6 +653,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": "unknown scene"}, 404)
             return self.send_json({"ok": res})
         if path.startswith("/api/bulbs/") or path.startswith("/api/groups/"):
+            ACTIVE_SCENE["id"] = None
             SHOW.stop()   # touching a light ends the show (and restores everything first)
         if path.startswith("/api/bulbs/"):
             bid = path.rsplit("/", 1)[-1]

@@ -73,6 +73,8 @@
   .scene{flex:none;background:var(--card);border:0;color:var(--text);border-radius:16px;padding:10px 14px 10px 10px;
     display:flex;align-items:center;gap:10px;font-weight:600;font-size:15px}
   .scene:active{transform:scale(.96)}
+  .scene{border:2px solid transparent}
+  .scene.on{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 16%,var(--card))}
   .dots{display:flex}
   .dots i{width:18px;height:18px;border-radius:50%;margin-right:-6px;border:2px solid var(--card)}
   .shows{background:var(--card);border-radius:18px;padding:14px}
@@ -220,6 +222,7 @@ function targets(el){
 
 async function send(el, cmd, quiet){
   busyUntil = Date.now() + 1500;
+  if(showData){ showData.active_scene = null; showData.running = null; renderShowState(); }
   // optimistic update
   targets(el).forEach(id=>{
     const b = bulbs.find(x=>x.id===id); if(!b) return;
@@ -297,9 +300,9 @@ async function loadShows(){
   const sc=$("#scenes");
   if(!sc.children.length){
     showData.scenes.forEach(x=>{
-      const b=document.createElement("button"); b.className="scene";
+      const b=document.createElement("button"); b.className="scene"; b.dataset.id=x.id;
       b.innerHTML=`<span class="dots">${(x.preview||[]).map(c=>`<i style="background:${c}"></i>`).join("")}</span>${x.name}`;
-      b.onclick=async()=>{ busyUntil=Date.now()+3000; const r=await api(`/api/scenes/${x.id}`,{}); toast(r.ok?`${x.name} on`:"Some lights didn't respond"); setTimeout(()=>{refresh();loadShows()},1200) };
+      b.onclick=async()=>{ busyUntil=Date.now()+3000; showData.active_scene=x.id; showData.running=null; renderShowState(); const r=await api(`/api/scenes/${x.id}`,{}); toast(r.ok?`${x.name} on`:"Some lights didn't respond"); setTimeout(()=>{refresh();loadShows()},1200) };
       sc.appendChild(b);
     });
     const g=$("#showgrid");
@@ -319,6 +322,7 @@ async function loadShows(){
 }
 function renderShowState(){
   const run = showData && showData.running;
+  document.querySelectorAll(".scene").forEach(b=>b.classList.toggle("on", !!showData && b.dataset.id===showData.active_scene));
   $("#showbox").classList.toggle("running", !!run);
   document.querySelectorAll(".show").forEach(b=>b.classList.toggle("active", !!run && b.dataset.id===run.id));
   if(run){ const n=showData.shows.find(s=>s.id===run.id); $("#live").textContent=`▶ ${n?n.name:run.id} running · ${run.bulbs.length} lights` }
@@ -334,6 +338,7 @@ function renderShowState(){
 }
 async function startShow(id){
   if(!showSel.bulbs || !showSel.bulbs.length){ toast("Pick at least one light"); return }
+  showData.active_scene = null;
   const r = await api("/api/shows/start",{show:id, speed:+$("#spd").value, bulbs:showSel.bulbs, color:showSel.color});
   showData.running = r.running; renderShowState();
 }

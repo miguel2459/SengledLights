@@ -22,11 +22,11 @@
       }
     },
     {
-      "id": "movie", "name": "Movie Night", "preview": ["#6a1aff", "#c03cff", "#ff9a3c"],
+      "id": "movie", "name": "Movie Night", "preview": ["#6a1aff", "#aa0008", "#ff9a3c"],
       "bulbs": {
         "top-bunk":   {"rgb": [100, 20, 255], "brightness": 25},
         "lower-bunk": {"rgb": [180, 40, 255], "brightness": 25},
-        "desk-lamp":  {"kelvin": 2200,        "brightness": 20},
+        "desk-lamp":  {"rgb": [170, 0, 8],   "brightness": 30},
         "hallway-1":  {"rgb": [255, 110, 30], "brightness": 15},
         "kitchen":    {"rgb": [255, 110, 30], "brightness": 15}
       }
