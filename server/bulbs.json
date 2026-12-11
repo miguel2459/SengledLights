@@ -1,0 +1,13 @@
+{
+  "port": 8080,
+  "bulbs": [
+    { "id": "top-bunk",   "name": "Top Bunk",   "room": "Bedroom", "model": "W12-N15", "ip": "192.168.1.4",   "mac": "B0:CE:18:B6:23:15" },
+    { "id": "lower-bunk", "name": "Lower Bunk", "room": "Bedroom", "model": "W12-N15", "ip": "192.168.1.156", "mac": "B0:CE:18:B6:1E:1B" },
+    { "id": "desk-lamp",  "name": "Desk Lamp",  "room": "Bedroom", "model": "W31-N15", "ip": "192.168.1.102", "mac": "E8:DB:84:FB:9F:3E" },
+    { "id": "hallway-1",  "name": "Hallway 1",  "room": "Hallway", "model": "W31-N15", "ip": "192.168.1.17",  "mac": "E8:DB:84:FA:89:56" }
+  ],
+  "groups": [
+    { "id": "bunks",   "name": "Bunks",   "bulbs": ["top-bunk", "lower-bunk"] },
+    { "id": "bedroom", "name": "Bedroom", "bulbs": ["top-bunk", "lower-bunk", "desk-lamp"] }
+  ]
+}

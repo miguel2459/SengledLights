@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Lights">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="icon" href="icon.svg">
+<title>Lights</title>
+<style>
+  :root{
+    --bg:#0f1115; --card:#181b22; --card2:#1f232c; --line:#2a2f3a;
+    --text:#eef0f4; --muted:#8b93a3; --accent:#ffb547; --ok:#3ccf8e; --bad:#ff5d5d;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;background:var(--bg);color:var(--text);
+    font:16px/1.35 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif}
+  body{padding:calc(env(safe-area-inset-top) + 14px) 16px calc(env(safe-area-inset-bottom) + 24px)}
+  header{display:flex;align-items:center;justify-content:space-between;margin:4px 2px 18px}
+  h1{font-size:30px;margin:0;font-weight:700;letter-spacing:-.5px}
+  .sub{color:var(--muted);font-size:13px;margin-top:2px}
+  .allbtns{display:flex;gap:8px}
+  .pill{border:1px solid var(--line);background:var(--card);color:var(--text);
+    padding:9px 14px;border-radius:999px;font-weight:600;font-size:14px}
+  .pill:active{transform:scale(.96)}
+  h2{font-size:13px;text-transform:uppercase;letter-spacing:.8px;color:var(--muted);
+    margin:22px 4px 10px;font-weight:600}
+  .grid{display:grid;gap:10px}
+  .card{background:var(--card);border-radius:18px;padding:14px 14px 14px 16px;
+    border:1px solid transparent;transition:border-color .2s}
+  .card.on{border-color:color-mix(in srgb,var(--glow,#ffb547) 45%,transparent)}
+  .row{display:flex;align-items:center;gap:12px}
+  .bulb{width:42px;height:42px;border-radius:50%;flex:none;display:grid;place-items:center;
+    background:var(--card2);transition:background .2s, box-shadow .2s}
+  .card.on .bulb{background:var(--glow,#ffb547);box-shadow:0 0 22px -2px var(--glow,#ffb547)}
+  .bulb svg{width:22px;height:22px;opacity:.9}
+  .name{flex:1;min-width:0}
+  .name b{display:block;font-size:17px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .name span{font-size:13px;color:var(--muted)}
+  .offline .name span{color:var(--bad)}
+  .toggle{width:56px;height:34px;border-radius:999px;background:#3a3f4b;position:relative;flex:none;border:0}
+  .toggle::after{content:"";position:absolute;top:3px;left:3px;width:28px;height:28px;border-radius:50%;
+    background:#fff;transition:transform .2s}
+  .card.on .toggle{background:var(--ok)}
+  .card.on .toggle::after{transform:translateX(22px)}
+  .panel{display:none;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+  .card.open .panel{display:block}
+  .label{display:flex;justify-content:space-between;font-size:13px;color:var(--muted);margin:2px 2px 6px}
+  input[type=range]{width:100%;-webkit-appearance:none;appearance:none;height:30px;background:transparent;margin:0 0 10px}
+  input[type=range]::-webkit-slider-runnable-track{height:10px;border-radius:6px;background:var(--track,#3a3f4b)}
+  input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:26px;height:26px;border-radius:50%;
+    background:#fff;margin-top:-8px;box-shadow:0 1px 4px #0008}
+  input[type=range]::-moz-range-track{height:10px;border-radius:6px;background:var(--track,#3a3f4b)}
+  input[type=range]::-moz-range-thumb{width:26px;height:26px;border-radius:50%;background:#fff;border:0}
+  .bri{--track:linear-gradient(90deg,#333,#fff)}
+  .warm{--track:linear-gradient(90deg,#ff9b3d,#fff4e0,#cfe3ff)}
+  .swatches{display:grid;grid-template-columns:repeat(6,1fr);gap:9px;margin-top:4px}
+  .sw{aspect-ratio:1;border-radius:50%;border:2px solid #0000;padding:0}
+  .sw:active{transform:scale(.9)}
+  .sw.custom{background:conic-gradient(red,yellow,lime,cyan,blue,magenta,red);position:relative;overflow:hidden}
+  .sw.custom input{position:absolute;inset:0;opacity:0;width:100%;height:100%}
+  .chev{color:var(--muted);font-size:13px;margin-left:54px;margin-top:6px}
+  .toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 20px);transform:translateX(-50%);
+    background:#2b303b;padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none}
+  .toast.show{opacity:1}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Lights</h1><div class="sub" id="sub">Connecting…</div></div>
+  <div class="allbtns">
+    <button class="pill" data-all="on">All on</button>
+    <button class="pill" data-all="off">All off</button>
+  </div>
+</header>
+
+<h2>Groups</h2>
+<div class="grid" id="groups"></div>
+<h2>Lights</h2>
+<div class="grid" id="bulbs"></div>
+<div class="toast" id="toast"></div>
+
+<template id="tpl">
+  <div class="card">
+    <div class="row head">
+      <div class="bulb"><svg viewBox="0 0 24 24" fill="none" stroke="#111" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.8.8 1 1.5 1 2.5h6c0-1 .2-1.7 1-2.5A6 6 0 0 0 12 3z"/></svg></div>
+      <div class="name"><b></b><span></span></div>
+      <button class="toggle" aria-label="Toggle"></button>
+    </div>
+    <div class="panel">
+      <div class="label"><span>Brightness</span><span class="briv"></span></div>
+      <input class="bri" type="range" min="1" max="100" step="1">
+      <div class="label"><span>Warm ↔ Cool white</span><span class="kv"></span></div>
+      <input class="warm" type="range" min="2000" max="6500" step="100" value="2700">
+      <div class="label"><span>Color</span></div>
+      <div class="swatches"></div>
+    </div>
+  </div>
+</template>
+
+<script>
+const SWATCHES = [
+  {k:2700,c:"#ffd29a"},{k:4000,c:"#fff1dc"},{k:6500,c:"#dbe9ff"},
+  {rgb:[255,0,0]},{rgb:[255,90,0]},{rgb:[255,190,0]},
+  {rgb:[0,255,60]},{rgb:[0,220,255]},{rgb:[0,60,255]},
+  {rgb:[140,0,255]},{rgb:[255,0,140]},{custom:true}
+];
+const $ = s => document.querySelector(s);
+let bulbs = [], groups = [], busyUntil = 0;
+
+function toast(msg){const t=$("#toast");t.textContent=msg;t.classList.add("show");
+  clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove("show"),1800)}
+
+async function api(path, body){
+  const r = await fetch(path, body ? {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)} : {});
+  return r.json();
+}
+
+function kelvinColor(k){ // rough preview color for the glow
+  const t=(k-2000)/4500; const r=255, g=Math.round(170+80*t), b=Math.round(90+165*t);
+  return `rgb(${r},${g},${b})`;
+}
+const rgbStr = a => `rgb(${a[0]},${a[1]},${a[2]})`;
+const hexToRgb = h => [1,3,5].map(i=>parseInt(h.slice(i,i+2),16));
+
+function glowOf(s){
+  if(s.rgb && s.mode==="color") return rgbStr(s.rgb);
+  return kelvinColor(s.kelvin || 2700);
+}
+
+function makeCard(item, kind){
+  const el = $("#tpl").content.firstElementChild.cloneNode(true);
+  el.dataset.id = item.id; el.dataset.kind = kind;
+  el.querySelector(".name b").textContent = item.name;
+  const sw = el.querySelector(".swatches");
+  SWATCHES.forEach(s=>{
+    const b=document.createElement("button"); b.className="sw";
+    if(s.custom){ b.classList.add("custom"); const i=document.createElement("input"); i.type="color"; i.value="#ff00aa";
+      i.addEventListener("input",e=>{e.stopPropagation(); send(el,{rgb:hexToRgb(i.value)},true)}); b.appendChild(i); }
+    else { b.style.background = s.c || rgbStr(s.rgb);
+      b.onclick = e=>{e.stopPropagation(); send(el, s.k?{kelvin:s.k}:{rgb:s.rgb})}; }
+    sw.appendChild(b);
+  });
+  el.querySelector(".head").onclick = e=>{
+    if(e.target.closest(".toggle")) return;
+    el.classList.toggle("open");
+  };
+  el.querySelector(".toggle").onclick = e=>{
+    e.stopPropagation();
+    send(el,{on: !el.classList.contains("on")});
+  };
+  const bri = el.querySelector(".bri"), warm = el.querySelector(".warm");
+  bri.oninput = ()=>{ el.querySelector(".briv").textContent = bri.value+"%"; throttled(el,{brightness:+bri.value}) };
+  bri.onchange = ()=> send(el,{brightness:+bri.value}, true);
+  warm.oninput = ()=>{ el.querySelector(".kv").textContent = warm.value+"K"; throttled(el,{kelvin:+warm.value}) };
+  warm.onchange = ()=> send(el,{kelvin:+warm.value}, true);
+  return el;
+}
+
+const timers = new WeakMap();
+function throttled(el, cmd){
+  if(timers.get(el)) return;
+  timers.set(el, setTimeout(()=>timers.delete(el), 300));
+  send(el, cmd, true);
+}
+
+function targets(el){
+  if(el.dataset.kind==="bulb") return [el.dataset.id];
+  if(el.dataset.id==="all") return bulbs.map(b=>b.id);
+  return (groups.find(g=>g.id===el.dataset.id)||{}).bulbs || [];
+}
+
+async function send(el, cmd, quiet){
+  busyUntil = Date.now() + 2500;
+  // optimistic update
+  targets(el).forEach(id=>{
+    const b = bulbs.find(x=>x.id===id); if(!b) return;
+    if(cmd.on===false) b.on=false; else b.on=true;
+    if(cmd.brightness) b.brightness=cmd.brightness;
+    if(cmd.rgb){b.rgb=cmd.rgb;b.mode="color"}
+    if(cmd.kelvin){b.kelvin=cmd.kelvin;b.mode="white"}
+  });
+  render();
+  const path = el.dataset.kind==="bulb" ? `/api/bulbs/${el.dataset.id}` : `/api/groups/${el.dataset.id}`;
+  try{
+    const r = await api(path, cmd);
+    if(!r.ok && !quiet) toast("Some lights didn't respond");
+  }catch(e){ toast("Can't reach the server") }
+}
+
+function paint(el, s){
+  el.classList.toggle("on", !!s.on);
+  el.classList.toggle("offline", s.online===false);
+  el.style.setProperty("--glow", glowOf(s));
+  const span = el.querySelector(".name span");
+  span.textContent = s.online===false ? "Not responding" : (s.on ? `On · ${s.brightness||100}%` : "Off");
+  const bri = el.querySelector(".bri");
+  if(document.activeElement!==bri && s.brightness){ bri.value=s.brightness; el.querySelector(".briv").textContent=s.brightness+"%" }
+}
+
+function groupState(ids){
+  const bs = bulbs.filter(b=>ids.includes(b.id));
+  const on = bs.filter(b=>b.on);
+  const first = on[0] || bs[0] || {};
+  return { on: on.length>0, online: bs.some(b=>b.online!==false), brightness: first.brightness,
+           rgb:first.rgb, mode:first.mode, kelvin:first.kelvin,
+           label: `${on.length} of ${bs.length} on` };
+}
+
+function render(){
+  const gWrap=$("#groups"), bWrap=$("#bulbs");
+  const allGroups=[{id:"all",name:"Everything",bulbs:bulbs.map(b=>b.id)}, ...groups];
+  allGroups.forEach(g=>{
+    let el = gWrap.querySelector(`[data-id="${g.id}"]`);
+    if(!el){ el = makeCard(g,"group"); gWrap.appendChild(el) }
+    const s = groupState(g.bulbs); paint(el,s);
+    el.querySelector(".name span").textContent = s.label;
+  });
+  bulbs.forEach(b=>{
+    let el = bWrap.querySelector(`[data-id="${b.id}"]`);
+    if(!el){ el = makeCard(b,"bulb"); bWrap.appendChild(el) }
+    paint(el,b);
+  });
+  const online = bulbs.filter(b=>b.online!==false).length;
+  $("#sub").textContent = `${online} of ${bulbs.length} lights connected`;
+}
+
+async function refresh(){
+  if(Date.now() < busyUntil || document.hidden) return;
+  try{
+    const data = await api("/api/bulbs");
+    // keep locally-known kelvin (bulbs don't report it reliably)
+    data.bulbs.forEach(nb=>{ const ob=bulbs.find(b=>b.id===nb.id); if(ob&&ob.kelvin&&nb.mode==="white") nb.kelvin=ob.kelvin });
+    bulbs = data.bulbs; groups = data.groups; render();
+  }catch(e){ $("#sub").textContent = "Can't reach the server" }
+}
+
+document.querySelectorAll("[data-all]").forEach(b=>b.onclick=()=>{
+  const el = $('#groups [data-id="all"]'); if(el) send(el,{on:b.dataset.all==="on"});
+});
+document.addEventListener("visibilitychange", refresh);
+refresh(); setInterval(refresh, 8000);
+</script>
+</body>
+</html>
