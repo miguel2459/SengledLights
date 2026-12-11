@@ -1,6 +1,6 @@
 # Sengled Lights — Local Control Web App
 
-Brings four Sengled Wi-Fi bulbs back after Sengled's cloud shutdown, controlled from a phone-friendly web app. No Sengled account or cloud.
+Brings five Sengled Wi-Fi bulbs back after Sengled's cloud shutdown, controlled from a phone-friendly web app. No Sengled account or cloud.
 
 ## Bulbs
 
@@ -10,6 +10,7 @@ Brings four Sengled Wi-Fi bulbs back after Sengled's cloud shutdown, controlled 
 | Lower Bunk | W12-N15 | 192.168.1.156 | B0:CE:18:B6:1E:1B | paired, UDP OK |
 | Desk Lamp | W31-N15 | 192.168.1.102 | E8:DB:84:FB:9F:3E | paired, UDP OK |
 | Hallway 1 | W31-N15 | 192.168.1.17 | E8:DB:84:FA:89:56 | paired |
+| Kitchen | W31-N15 | 192.168.1.103 | E8:DB:84:FA:90:AE | paired |
 
 Home PC (server host): 192.168.1.58 — reserve this IP in the router too.
 
