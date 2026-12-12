@@ -14,7 +14,7 @@ import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 PHONE_IP = "192.168.1.200"
 PORT = 57542
@@ -26,15 +26,22 @@ class Relay(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def do_GET(self):
+    def _forward(self):
         path = self.path.split("?")[0]
+        n = int(self.headers.get("Content-Length") or 0)
+        data = self.rfile.read(n) if n > 0 else None
         if path not in ("/status", "/reset"):
-            self.send_error(404)
-            return
+            # A bulb called the PC instead of the phone - pass it through to the phone
+            print(f"\n  [relay] bulb {self.client_address[0]} called THIS PC: {self.command} {path} -> forwarding to phone\n")
         try:
-            with urlopen(f"http://{PHONE_IP}:{PORT}{path}", timeout=2) as r:
+            req = Request(f"http://{PHONE_IP}:{PORT}{self.path}", data=data, method=self.command,
+                          headers={"Content-Type": self.headers.get("Content-Type", "application/json")})
+            with urlopen(req, timeout=3) as r:
                 body = r.read()
         except OSError:
+            if path not in ("/status", "/reset"):
+                self.send_error(502)
+                return
             # PC is probably still on the bulb's Wi-Fi - report "not yet"
             body = json.dumps({"last_client_ip": None, "hit_both_points": False}).encode()
         self.send_response(200)
@@ -42,6 +49,8 @@ class Relay(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    do_GET = do_POST = do_PUT = _forward
 
 
 def main():
@@ -59,7 +68,7 @@ def main():
 
     # 2) local relay so the wizard can check pairing progress on the phone
     try:
-        srv = ThreadingHTTPServer(("127.0.0.1", PORT), Relay)
+        srv = ThreadingHTTPServer(("0.0.0.0", PORT), Relay)
     except OSError:
         print(f"Port {PORT} is busy on this PC - close any other SengledTools window and try again.")
         input("\nPress Enter to close...")
