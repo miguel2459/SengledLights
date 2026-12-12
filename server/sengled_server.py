@@ -271,7 +271,8 @@ def poll_one(bid):
                 if "on" not in c:
                     c["on"] = True
             elif c.get("udp_ok", True):
-                event(bid, "UDP SILENT", "still connected over MQTT - controlling it that way")
+                c["udp_silent_since"] = now
+                event(bid, "udp silent", "direct UDP not answering (MQTT is fine)")
             c.update({"online": True, "misses": 0, "last_seen": now, "udp_ok": False})
             return
         if s is None:
@@ -310,6 +311,9 @@ def poll_one(bid):
                     event(bid, f"{k} changed", f"{c[k]} -> {s[k]}")
                 else:
                     event(bid, k, str(s[k]))
+        if c.get("udp_ok") is False and c.get("udp_silent_since"):
+            event(bid, "udp back", f"direct UDP answering again after {int(now - c['udp_silent_since'])}s")
+            c.pop("udp_silent_since", None)
         c.update(s)
         c["online"] = True
         c["udp_ok"] = True
@@ -455,8 +459,8 @@ def mqtt_connected(bid):
     return bool(CLOUD and BULBS[bid]["ip"] in CLOUD.connected_ips())
 
 
-def mqtt_apply(bid, cmd):
-    """Send a command over the bulb's MQTT session (Sengled cloud format)."""
+def mqtt_items(bid, cmd):
+    """Build a Sengled-cloud style command list for a bulb."""
     mac = CLOUD.client_mac(BULBS[bid]["ip"]) or BULBS[bid].get("mac", "").upper()
     ts = int(time.time() * 1000)
     items = []
@@ -476,6 +480,13 @@ def mqtt_apply(bid, cmd):
             add("brightness", max(1, min(100, int(cmd["brightness"]))))
         if cmd.get("on") is True or not items:
             add("switch", 1)
+    return mac, items
+
+
+def mqtt_apply(bid, cmd):
+    """Send a command over the bulb's MQTT session (Sengled cloud format)."""
+    mac, items = mqtt_items(bid, cmd)
+    ts = int(time.time() * 1000)
     n = CLOUD.publish(f"wifielement/{mac}/update", items)
     log_udp({"t": round(ts / 1000, 3), "bulb": bid, "func": "mqtt_update", "param": items,
              "src": "cmd", "try": 1, "outcome": "ok" if n else "no_subscriber", "lat": 0, "raw": None})
@@ -487,10 +498,10 @@ def apply(bid, cmd):
     ok = True
     with CACHE_LOCK:
         CACHE[bid]["last_cmd"] = time.time()
-        udp_dead = CACHE[bid].get("udp_ok") is False
-    if udp_dead and mqtt_connected(bid):
-        ok = mqtt_apply(bid, cmd)
-        return _after_apply(bid, cmd, ok)
+    # MQTT is the bulbs' native control channel - use it whenever the bulb is connected,
+    # and fall back to direct UDP only if it isn't (or the publish found no listener)
+    if mqtt_connected(bid) and mqtt_apply(bid, cmd):
+        return _after_apply(bid, cmd, True)
     with LOCKS[bid]:
         if cmd.get("on") is False:
             ok = udp_command(bid, "set_device_switch", {"switch": 0}, "cmd") is not None
@@ -506,8 +517,6 @@ def apply(bid, cmd):
                 ok &= udp_command(bid, "set_device_brightness", {"brightness": bri}, "cmd") is not None
             if cmd.get("on") is True or not any(k in cmd for k in ("rgb", "kelvin", "brightness")):
                 ok &= udp_command(bid, "set_device_switch", {"switch": 1}, "cmd") is not None
-    if not ok and mqtt_connected(bid):
-        ok = mqtt_apply(bid, cmd)          # UDP failed - try the MQTT session
     return _after_apply(bid, cmd, ok)
 
 
@@ -537,8 +546,7 @@ def public_bulb(bid):
     for k in ("online", "on", "brightness", "rgb", "mode", "kelvin"):
         if k in c:
             out[k] = c[k]
-    if c.get("online") and c.get("udp_ok") is False:
-        out["via"] = "mqtt"
+
     return out
 
 
@@ -553,6 +561,7 @@ def diag():
             "id": bid, "name": b["name"], "ip": b["ip"], "model": b.get("model"),
             "online": c["online"], "misses": c["misses"], "polls": c["polls"],
             "udp_ok": c.get("udp_ok"),
+            "show_mode": SHOW.modes.get(bid),
             "rssi": c.get("rssi"),
             "last_seen_ago": round(now - c["last_seen"], 1) if c["last_seen"] else None,
             "offline_spells": c["offline_spells"], "unexpected_changes": c["unexpected"],
@@ -637,7 +646,9 @@ class ShowRunner:
         self.thread = None
         self.stop_evt = threading.Event()
         self.info = None          # {"id","speed","bulbs","color","started"}
-        self.modes = {}           # bulb -> "pwm" | "color"
+        self.modes = {}           # bulb -> "pwm" (UDP) | "color" (UDP) | "mqtt"
+        self.snapshot = {}        # pre-show state, for restoring
+        self.mqtt_last = {}       # bulb -> (time, last values) for MQTT rate limiting
         self.sock = None
         self.lock = threading.Lock()
         self.packets = 0
@@ -663,9 +674,32 @@ class ShowRunner:
         except (BlockingIOError, OSError):
             pass
 
+    MQTT_MIN_GAP = 0.4    # seconds between MQTT updates to one bulb
+
+    def _mqtt(self, bid, cmd):
+        """Rate-limited, change-only MQTT update for shows."""
+        now = time.time()
+        t, last = self.mqtt_last.get(bid, (0, {}))
+        changed = {k: v for k, v in cmd.items() if last.get(k) != v}
+        if not changed or now - t < self.MQTT_MIN_GAP:
+            return
+        mac, items = mqtt_items(bid, changed)
+        items = [i for i in items if i["type"] != "switch"]   # stay on, don't toggle
+        if items and CLOUD:
+            CLOUD.publish(f"wifielement/{mac}/update", items)
+            self.packets += 1
+            last = dict(last)
+            last.update(changed)
+            self.mqtt_last[bid] = (now, last)
+
     def _set(self, bid, rgb, level=1.0):
         """Show a color on one bulb. level 0..1 dims it."""
-        if self.modes.get(bid) == "pwm":
+        if self.modes.get(bid) == "mqtt":
+            cmd = {"rgb": list(rgb)}
+            if level < 0.999:
+                cmd["brightness"] = max(5, int(round(level * 100 / 5)) * 5)
+            self._mqtt(bid, cmd)
+        elif self.modes.get(bid) == "pwm":
             p = {k: int(round(v / 255 * 100 * level)) for k, v in zip("rgb", rgb)}
             p["w"] = 0
             key = (p["r"], p["g"], p["b"])
@@ -677,7 +711,9 @@ class ShowRunner:
             self._blast(bid, "set_device_color", {"red": rgb[0], "green": rgb[1], "blue": rgb[2]})
 
     def _set_level_colormode(self, bid, level):
-        if self.modes.get(bid) == "color":
+        if self.modes.get(bid) == "mqtt":
+            self._mqtt(bid, {"brightness": max(5, int(round(level * 100 / 5)) * 5)})
+        elif self.modes.get(bid) == "color":
             self._blast(bid, "set_device_brightness", {"brightness": max(1, int(level * 100))})
 
     # -- lifecycle ----------------------------------------------------------
@@ -688,25 +724,32 @@ class ShowRunner:
         ids = [b for b in (bulbs or list(BULBS)) if b in BULBS]
         if not ids:
             return False
-        # find out which bulbs support temporary PWM mode (one-time check)
+        # Pick each bulb's show channel: fast temporary UDP colors when the bulb answers
+        # them, otherwise its MQTT session (a little slower, but it joins in).
         def detect(bid):
-            if bid in self.modes:
-                return
-            with LOCKS[bid]:
-                r = udp_command(bid, "set_device_pwm", {"r": 0, "g": 0, "b": 0, "w": 0}, "show")
-            if r is not None:
-                self.modes[bid] = "pwm"
+            with CACHE_LOCK:
+                udp_silent = CACHE[bid].get("udp_ok") is False
+            if not udp_silent and "set_device_pwm" not in UNSUPPORTED[bid]:
+                with LOCKS[bid]:
+                    r = udp_command(bid, "set_device_pwm", {"r": 0, "g": 0, "b": 0, "w": 0}, "show")
+                if r is not None:
+                    self.modes[bid] = "pwm"
+                    return
+            if mqtt_connected(bid):
+                self.modes[bid] = "mqtt"
             elif "set_device_pwm" in UNSUPPORTED[bid]:
                 self.modes[bid] = "color"
-            # timeout: leave undecided, use pwm this time
+            else:
+                self.modes[bid] = "pwm"
+        with CACHE_LOCK:
+            self.snapshot = {b: dict(CACHE[b]) for b in ids}
         list(POOL.map(detect, ids))
-        for bid in ids:
-            self.modes.setdefault(bid, "pwm")
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setblocking(False)
         self.stop_evt.clear()
         self.packets = 0
         self.last_sent = {}
+        self.mqtt_last = {}
         self.info = {"id": show_id, "speed": max(0.25, min(3.0, float(speed))), "bulbs": ids,
                      "color": color or [255, 140, 20], "started": time.time()}
         self.thread = threading.Thread(target=self._run, daemon=True)
@@ -735,7 +778,8 @@ class ShowRunner:
 
     def _restore(self, bid):
         with CACHE_LOCK:
-            c = dict(CACHE[bid])
+            c = dict(self.snapshot.get(bid) or CACHE[bid])
+            CACHE[bid].update({k: c[k] for k in ("on", "rgb", "kelvin", "mode", "brightness") if k in c})
         if c.get("on") is False:
             apply(bid, {"on": False})
             return
@@ -790,6 +834,11 @@ class ShowRunner:
                 for bid in ids:
                     if self.modes.get(bid) == "pwm":
                         self._set(bid, info["color"], level)
+                    elif self.modes.get(bid) == "mqtt":
+                        if not breathe_colored:
+                            self._mqtt(bid, {"rgb": list(info["color"])})
+                            self.mqtt_last[bid] = (0, self.mqtt_last.get(bid, (0, {}))[1])  # allow next send
+                        self._set_level_colormode(bid, level)
                     else:
                         if not breathe_colored:
                             self._set(bid, info["color"])
@@ -854,6 +903,8 @@ def mqtt_status(bid, attrs):
             pass
     if not changes:
         return
+    if SHOW.running and SHOW.info and bid in SHOW.info["bulbs"]:
+        return      # show colors aren't the bulb's "real" look - keep the pre-show state
     with CACHE_LOCK:
         c = CACHE[bid]
         diff = {k: v for k, v in changes.items() if c.get(k) != v}

@@ -66,7 +66,7 @@ async function load(){
         <span>MQTT state</span><div>${b.mqtt_state??"-"}</div>
         <span>Config state</span><div>${b.config_state??"-"}</div>
         <span>Wi-Fi signal</span><div>${b.rssi!=null ? b.rssi+" dBm "+(b.rssi>-60?"(strong)":b.rssi>-70?"(ok)":"(weak)") : "-"}</div>
-        <span>Control path</span><div>${b.udp_ok===false ? "MQTT (direct UDP silent)" : "direct UDP"}${b.cloud_connected ? " · MQTT connected" : ""}</div>
+        <span>Control</span><div>${b.cloud_connected ? "MQTT (primary)" : "direct UDP (no MQTT session)"} · UDP ${b.udp_ok===false ? "silent" : "answering"}${b.show_mode ? " · shows: "+b.show_mode : ""}</div>
         <span>Color shown</span><div>${esc(b.color_source)}</div>
         <span>Unsupported</span><div>${esc((b.unsupported||[]).join(", ")||"none")}</div>
       </div>

@@ -259,7 +259,7 @@ function paint(el, s){
   el.classList.toggle("offline", s.online===false);
   el.style.setProperty("--glow", glowOf(s));
   const span = el.querySelector(".name span");
-  span.textContent = s.online===false ? "Offline · switch off or rejoining Wi-Fi" : (s.on ? `On · ${s.brightness||100}%` : "Off") + (s.via==="mqtt" ? " · via MQTT" : "");
+  span.textContent = s.online===false ? "Offline · switch off or rejoining Wi-Fi" : (s.on ? `On · ${s.brightness||100}%` : "Off");
   const bri = el.querySelector(".bri");
   if(document.activeElement!==bri && s.brightness){ bri.value=s.brightness; el.querySelector(".briv").textContent=s.brightness+"%" }
 }
