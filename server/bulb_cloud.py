@@ -24,6 +24,7 @@ import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
 
 HTTP_PORT = 57542
 MQTT_PORT = 8883
@@ -102,7 +103,8 @@ class BulbCloud:
 
             def _handle(self):
                 ip = self.client_address[0]
-                path = self.path.split("?")[0]
+                # W12 bulbs send the full URL ("GET http://host:port/path"), W31s just "/path"
+                path = urlparse(self.path).path or "/"
                 n = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(n).decode("utf-8", "replace") if n > 0 else ""
                 outer._log({"t": round(time.time(), 3), "type": "http", "ip": ip,
@@ -127,6 +129,7 @@ class BulbCloud:
                     outer.checkins[ip] = time.time()
                     outer.on_event(outer._who(ip), "CLOUD CHECK-IN", f"asked for broker -> {outer.server_ip}:{MQTT_PORT}")
                     return self._json({"protocal": "mqtt", "host": outer.server_ip, "port": MQTT_PORT})
+                outer.on_event(outer._who(ip), "CLOUD UNKNOWN", f"{self.command} {self.path[:80]}")
                 self.send_response(404)
                 self.end_headers()
 

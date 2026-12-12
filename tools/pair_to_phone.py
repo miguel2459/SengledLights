@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 PHONE_IP = "192.168.1.200"
@@ -27,14 +28,16 @@ class Relay(BaseHTTPRequestHandler):
         pass
 
     def _forward(self):
-        path = self.path.split("?")[0]
+        u = urlparse(self.path)          # W12 bulbs send absolute URLs
+        path = u.path or "/"
+        rel = path + (("?" + u.query) if u.query else "")
         n = int(self.headers.get("Content-Length") or 0)
         data = self.rfile.read(n) if n > 0 else None
         if path not in ("/status", "/reset"):
             # A bulb called the PC instead of the phone - pass it through to the phone
             print(f"\n  [relay] bulb {self.client_address[0]} called THIS PC: {self.command} {path} -> forwarding to phone\n")
         try:
-            req = Request(f"http://{PHONE_IP}:{PORT}{self.path}", data=data, method=self.command,
+            req = Request(f"http://{PHONE_IP}:{PORT}{rel}", data=data, method=self.command,
                           headers={"Content-Type": self.headers.get("Content-Type", "application/json")})
             with urlopen(req, timeout=3) as r:
                 body = r.read()
