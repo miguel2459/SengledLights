@@ -360,8 +360,9 @@ class BulbCloud:
                             c["msgs"] += 1
                             c["last"] = time.time()
                     text = payload.decode("utf-8", "replace")
-                    self._log({"t": round(time.time(), 3), "type": "publish", "ip": ip, "topic": topic,
-                               "qos": qos, "payload": text[:2000]})
+                    if '"deviceRssi"' not in text:   # signal reports arrive every few seconds - don't log them
+                      self._log({"t": round(time.time(), 3), "type": "publish", "ip": ip, "topic": topic,
+                                 "qos": qos, "payload": text[:2000]})
                     self._maybe_status(ip, text)
                     self.publish(topic, payload)
                 elif ptype == 6:                     # PUBREL -> PUBCOMP

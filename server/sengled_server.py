@@ -91,6 +91,33 @@ def event(bid, kind, detail=""):
             f.write(line + "\n")
 
 
+LOG_KEEP_DAYS = 7
+
+
+def prune_logs():
+    """Delete log files older than LOG_KEEP_DAYS so the phone's storage doesn't fill up."""
+    cutoff = time.time() - LOG_KEEP_DAYS * 86400
+    for name in os.listdir(LOG_DIR):
+        path = os.path.join(LOG_DIR, name)
+        if name.endswith((".log", ".jsonl")) and name != "server-console.log":
+            try:
+                if os.path.getmtime(path) < cutoff:
+                    os.remove(path)
+            except OSError:
+                pass
+    # the console log just grows - trim it if it passes 5 MB
+    con = os.path.join(LOG_DIR, "server-console.log")
+    try:
+        if os.path.getsize(con) > 5_000_000:
+            with open(con, "rb") as f:
+                f.seek(-1_000_000, 2)
+                tail = f.read()
+            with open(con, "wb") as f:
+                f.write(tail)
+    except OSError:
+        pass
+
+
 def new_stats():
     return {"sent": 0, "ok": 0, "timeouts": 0, "errors": 0, "lat_sum": 0.0, "lat_max": 0.0,
             "last_raw": {}, "last_ok": None}
@@ -143,9 +170,10 @@ def udp_command(bid, func, param=None, source="poll"):
             st["errors"] += 1
         if raw is not None:
             st["last_raw"][func] = raw[:600]
-        log_udp({"t": round(t0, 3), "bulb": bid, "func": func, "param": param or {},
-                 "src": source, "try": attempt, "outcome": outcome, "lat": lat,
-                 "raw": raw[:600] if raw else None})
+        if not (source == "poll" and outcome in ("ok", "rejected")):
+          log_udp({"t": round(t0, 3), "bulb": bid, "func": func, "param": param or {},
+                   "src": source, "try": attempt, "outcome": outcome, "lat": lat,
+                   "raw": raw[:600] if raw else None})
         if result is not None:
             return result
         if raw is not None:
@@ -404,7 +432,11 @@ def reconnect(bid):
 
 
 def poller():
+    last_prune = time.time()
     while True:
+        if time.time() - last_prune > 86400:
+            prune_logs()
+            last_prune = time.time()
         if SHOW.running:
             time.sleep(1)
             continue
@@ -521,6 +553,7 @@ def diag():
             "id": bid, "name": b["name"], "ip": b["ip"], "model": b.get("model"),
             "online": c["online"], "misses": c["misses"], "polls": c["polls"],
             "udp_ok": c.get("udp_ok"),
+            "rssi": c.get("rssi"),
             "last_seen_ago": round(now - c["last_seen"], 1) if c["last_seen"] else None,
             "offline_spells": c["offline_spells"], "unexpected_changes": c["unexpected"],
             "mqtt_state": c.get("mqtt_state"), "config_state": c.get("config_state"),
@@ -812,6 +845,11 @@ def mqtt_status(bid, attrs):
                 changes["kelvin"] = device_to_kelvin(v)
             elif t == "colorMode":
                 changes["mode"] = "color" if str(v) == "1" else "white"
+            elif t == "deviceRssi":
+                r = int(float(v))
+                if r < -20:      # the bulb also sends a second, meaningless value (~-12)
+                    with CACHE_LOCK:
+                        CACHE[bid]["rssi"] = r
         except (TypeError, ValueError):
             pass
     if not changes:
@@ -970,6 +1008,7 @@ def main():
     print(f"  Logs:        {LOG_DIR}")
     print("-" * 60)
     load_remembered()
+    prune_logs()
     start_cloud()
     if CLOUD:
         st = CLOUD.status()
