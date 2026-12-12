@@ -47,11 +47,14 @@ class Relay(BaseHTTPRequestHandler):
                 return
             # PC is probably still on the bulb's Wi-Fi - report "not yet"
             body = json.dumps({"last_client_ip": None, "hit_both_points": False}).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except OSError:
+            pass   # the wizard gave up waiting and closed the connection - harmless
 
     do_GET = do_POST = do_PUT = _forward
 
