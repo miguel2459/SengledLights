@@ -69,6 +69,12 @@ class BulbCloud:
                 "server_ip": self.server_ip, "clients": clients,
                 "checkins": {ip: int(now - t) for ip, t in self.checkins.items()}}
 
+    def client_mac(self, ip):
+        """The MAC a bulb uses in its MQTT client id ("E8:DB:..@wifielement")."""
+        with self.lock:
+            cid = (self.clients.get(ip) or {}).get("client_id", "")
+        return cid.split("@")[0] if "@" in cid else None
+
     def connected_ips(self):
         with self.lock:
             return set(self.clients)
@@ -385,15 +391,20 @@ class BulbCloud:
         else:
             reason = "client disconnected"
         finally:
+            replaced = False
             with self.lock:
-                if self.clients.get(ip, {}).get("sock") is s:
+                cur = self.clients.get(ip)
+                if cur and cur.get("sock") is s:
                     del self.clients[ip]
+                elif cur:
+                    replaced = True
                 self.subs.pop(s, None)
             try:
                 s.close()
             except (OSError, UnboundLocalError):
                 pass
-        self.on_event(who, "MQTT DISCONNECTED", reason)
+        if not replaced:
+            self.on_event(who, "MQTT DISCONNECTED", reason)
 
     def _maybe_status(self, ip, text):
         """Sengled bulbs report attributes as a JSON list of {"type":..,"value":..}."""

@@ -236,6 +236,16 @@ def poll_one(bid):
     with CACHE_LOCK:
         c = CACHE[bid]
         c["polls"] += 1
+        if s is None and mqtt_connected(bid):
+            # UDP silent, but the bulb holds a live MQTT session -> it's online
+            if not c["online"]:
+                event(bid, "ONLINE", "via MQTT (UDP not answering)")
+                if "on" not in c:
+                    c["on"] = True
+            elif c.get("udp_ok", True):
+                event(bid, "UDP SILENT", "still connected over MQTT - controlling it that way")
+            c.update({"online": True, "misses": 0, "last_seen": now, "udp_ok": False})
+            return
         if s is None:
             c["misses"] += 1
             if c["online"] and c["misses"] >= OFFLINE_AFTER:
@@ -274,6 +284,7 @@ def poll_one(bid):
                     event(bid, k, str(s[k]))
         c.update(s)
         c["online"] = True
+        c["udp_ok"] = True
         c["misses"] = 0
         c["last_seen"] = now
 
@@ -376,6 +387,10 @@ def reconnect(bid):
     if ping():
         return {"ok": True, "online": True, "ip": BULBS[bid]["ip"],
                 "message": f"{BULBS[bid]['name']} is responding"}
+    if mqtt_connected(bid):
+        poll_one(bid)
+        return {"ok": True, "online": True, "ip": BULBS[bid]["ip"],
+                "message": f"{BULBS[bid]['name']} is connected over MQTT - controlling it that way"}
     found = discover()
     online = ping()
     if online:
@@ -404,11 +419,46 @@ def poller():
         time.sleep(max(0.5, POLL_INTERVAL - (time.time() - t0)))
 
 
+def mqtt_connected(bid):
+    return bool(CLOUD and BULBS[bid]["ip"] in CLOUD.connected_ips())
+
+
+def mqtt_apply(bid, cmd):
+    """Send a command over the bulb's MQTT session (Sengled cloud format)."""
+    mac = CLOUD.client_mac(BULBS[bid]["ip"]) or BULBS[bid].get("mac", "").upper()
+    ts = int(time.time() * 1000)
+    items = []
+
+    def add(t, v):
+        items.append({"dn": mac, "type": t, "value": str(v), "time": ts})
+
+    if cmd.get("on") is False:
+        add("switch", 0)
+    else:
+        if "rgb" in cmd:
+            r, g, b = [max(0, min(255, int(v))) for v in cmd["rgb"]]
+            add("color", f"{r}:{g}:{b}")
+        elif "kelvin" in cmd:
+            add("colorTemperature", max(0, min(100, round((int(cmd["kelvin"]) - 2000) / 45))))
+        if "brightness" in cmd:
+            add("brightness", max(1, min(100, int(cmd["brightness"]))))
+        if cmd.get("on") is True or not items:
+            add("switch", 1)
+    n = CLOUD.publish(f"wifielement/{mac}/update", items)
+    log_udp({"t": round(ts / 1000, 3), "bulb": bid, "func": "mqtt_update", "param": items,
+             "src": "cmd", "try": 1, "outcome": "ok" if n else "no_subscriber", "lat": 0, "raw": None})
+    return n > 0
+
+
 def apply(bid, cmd):
     """cmd keys (all optional): on (bool), brightness (1-100), rgb [r,g,b], kelvin."""
     ok = True
     with CACHE_LOCK:
         CACHE[bid]["last_cmd"] = time.time()
+        udp_dead = CACHE[bid].get("udp_ok") is False
+    if udp_dead and mqtt_connected(bid):
+        ok = mqtt_apply(bid, cmd)
+        return _after_apply(bid, cmd, ok)
     with LOCKS[bid]:
         if cmd.get("on") is False:
             ok = udp_command(bid, "set_device_switch", {"switch": 0}, "cmd") is not None
@@ -424,6 +474,12 @@ def apply(bid, cmd):
                 ok &= udp_command(bid, "set_device_brightness", {"brightness": bri}, "cmd") is not None
             if cmd.get("on") is True or not any(k in cmd for k in ("rgb", "kelvin", "brightness")):
                 ok &= udp_command(bid, "set_device_switch", {"switch": 1}, "cmd") is not None
+    if not ok and mqtt_connected(bid):
+        ok = mqtt_apply(bid, cmd)          # UDP failed - try the MQTT session
+    return _after_apply(bid, cmd, ok)
+
+
+def _after_apply(bid, cmd, ok):
     with CACHE_LOCK:
         c = CACHE[bid]
         c["last_cmd"] = time.time()
@@ -449,6 +505,8 @@ def public_bulb(bid):
     for k in ("online", "on", "brightness", "rgb", "mode", "kelvin"):
         if k in c:
             out[k] = c[k]
+    if c.get("online") and c.get("udp_ok") is False:
+        out["via"] = "mqtt"
     return out
 
 
@@ -462,6 +520,7 @@ def diag():
         bulbs.append({
             "id": bid, "name": b["name"], "ip": b["ip"], "model": b.get("model"),
             "online": c["online"], "misses": c["misses"], "polls": c["polls"],
+            "udp_ok": c.get("udp_ok"),
             "last_seen_ago": round(now - c["last_seen"], 1) if c["last_seen"] else None,
             "offline_spells": c["offline_spells"], "unexpected_changes": c["unexpected"],
             "mqtt_state": c.get("mqtt_state"), "config_state": c.get("config_state"),
