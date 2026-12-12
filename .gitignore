@@ -6,3 +6,4 @@ tools/SengledTools/
 *.log
 logs/
 server/state.json
+server/certs/

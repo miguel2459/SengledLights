@@ -6,6 +6,7 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 echo "== Updating Termux packages (press Enter if asked about config files)"
 yes "" | pkg upgrade -y || true
 pkg install -y python git
+pkg install -y openssl-tool 2>/dev/null || pkg install -y openssl || true
 echo "== Setting up auto-start (needs the Termux:Boot app opened once)"
 mkdir -p "$HOME/.termux/boot"
 cat > "$HOME/.termux/boot/start-lights.sh" <<BOOT

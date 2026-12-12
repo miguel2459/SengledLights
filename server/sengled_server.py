@@ -26,6 +26,9 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bulb_cloud import BulbCloud  # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 WEB_DIR = os.path.join(ROOT, "web")
@@ -464,7 +467,10 @@ def diag():
             "mqtt_state": c.get("mqtt_state"), "config_state": c.get("config_state"),
             "version": c.get("version"),
             "unsupported": sorted(UNSUPPORTED[bid]),
-            "color_source": "remembered (bulb can't report color)" if "search_devices" in UNSUPPORTED[bid] else "reported by bulb",
+            "cloud_connected": bool(CLOUD and b["ip"] in CLOUD.connected_ips()),
+            "cloud_checkin_ago": (int(now - CLOUD.checkins[b["ip"]]) if CLOUD and b["ip"] in CLOUD.checkins else None),
+            "color_source": ("reported over MQTT" if c.get("mqtt_report") else
+                             "remembered (bulb can't report color)" if "search_devices" in UNSUPPORTED[bid] else "reported by bulb"),
             "udp": {"sent": st["sent"], "ok": st["ok"], "timeouts": st["timeouts"], "errors": st["errors"],
                     "success_pct": round(100 * st["ok"] / st["sent"], 1) if st["sent"] else None,
                     "avg_ms": round(1000 * st["lat_sum"] / st["ok"]) if st["ok"] else None,
@@ -472,6 +478,7 @@ def diag():
             "last_raw": st["last_raw"],
         })
     return {"uptime_s": int(now - STARTED), "poll_interval": POLL_INTERVAL,
+            "cloud": CLOUD.status() if CLOUD else None,
             "discovery": {"ago": round(now - LAST_DISCOVERY["t"]) if LAST_DISCOVERY["t"] else None,
                           "found": LAST_DISCOVERY["found"]},
             "bulbs": bulbs, "events": list(EVENTS)[-200:][::-1]}
@@ -714,6 +721,66 @@ class ShowRunner:
 SHOW = ShowRunner()
 
 # --------------------------------------------------------------------------
+# Sengled-cloud stand-in (HTTP check-in + MQTT broker) - see bulb_cloud.py
+# --------------------------------------------------------------------------
+CLOUD = None
+
+
+def ip_to_bulb(ip):
+    for bid, b in BULBS.items():
+        if b["ip"] == ip:
+            return bid
+    return None
+
+
+def device_to_kelvin(v):
+    return int(2000 + (max(0, min(100, float(v)))) / 100 * 4500)
+
+
+def mqtt_status(bid, attrs):
+    """Bulbs report their real state over MQTT - use it (this is how W31s can report color)."""
+    changes = {}
+    for a in attrs:
+        t, v = a.get("type"), a.get("value")
+        try:
+            if t == "switch":
+                changes["on"] = str(v) == "1"
+            elif t == "brightness":
+                changes["brightness"] = int(float(v))
+            elif t == "color" and isinstance(v, str) and v.count(":") == 2:
+                changes["rgb"] = [int(x) for x in v.split(":")]
+            elif t == "colorTemperature":
+                changes["kelvin"] = device_to_kelvin(v)
+            elif t == "colorMode":
+                changes["mode"] = "color" if str(v) == "1" else "white"
+        except (TypeError, ValueError):
+            pass
+    if not changes:
+        return
+    with CACHE_LOCK:
+        c = CACHE[bid]
+        diff = {k: v for k, v in changes.items() if c.get(k) != v}
+        c.update(changes)
+        c["mqtt_report"] = time.time()
+    if diff and not SHOW.running:
+        event(bid, "MQTT STATE", ", ".join(f"{k}={v}" for k, v in diff.items()))
+
+
+def start_cloud():
+    global CLOUD
+    if not CONFIG.get("cloud", True):
+        return
+    CLOUD = BulbCloud(
+        server_ip=local_ip(),
+        cert_dir=os.path.join(HERE, "certs"),
+        on_event=lambda who, kind, detail: event(who, kind, detail),
+        ip_to_bulb=ip_to_bulb,
+        log_path_fn=lambda: os.path.join(LOG_DIR, f"mqtt-{_today()}.jsonl"),
+        on_status=mqtt_status,
+    )
+    CLOUD.start()
+
+# --------------------------------------------------------------------------
 # HTTP
 # --------------------------------------------------------------------------
 class Handler(BaseHTTPRequestHandler):
@@ -844,6 +911,12 @@ def main():
     print(f"  Logs:        {LOG_DIR}")
     print("-" * 60)
     load_remembered()
+    start_cloud()
+    if CLOUD:
+        st = CLOUD.status()
+        print(f"  Bulb cloud:  HTTP :57542 {'ok' if st['http'] else 'FAILED'} | "
+              f"MQTT :8883 {'ok' if st['mqtt'] else 'OFF - ' + str(st['mqtt_error'])}")
+        print(f"  Pair bulbs with: run_wizard.bat --http-server-ip {ip} --broker-ip {ip}")
     threading.Thread(target=poller, daemon=True).start()
     try:
         httpd.serve_forever()

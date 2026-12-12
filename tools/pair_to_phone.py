@@ -1,0 +1,84 @@
+"""
+Pair (or re-pair) a Sengled bulb so it checks in with the lights server on the
+Android phone instead of this PC.
+
+  Double-click tools\\pair_to_phone.bat   (or: python tools\\pair_to_phone.py)
+
+It runs the normal SengledTools wizard with --http-server-ip / --broker-ip set to
+the phone, and relays the wizard's "did the bulb check in?" question to the phone,
+so the wizard can confirm the pairing like before.
+"""
+import json
+import os
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.request import urlopen
+
+PHONE_IP = "192.168.1.200"
+PORT = 57542
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOOLS = os.path.join(HERE, "SengledTools")
+
+
+class Relay(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path not in ("/status", "/reset"):
+            self.send_error(404)
+            return
+        try:
+            with urlopen(f"http://{PHONE_IP}:{PORT}{path}", timeout=2) as r:
+                body = r.read()
+        except OSError:
+            # PC is probably still on the bulb's Wi-Fi - report "not yet"
+            body = json.dumps({"last_client_ip": None, "hit_both_points": False}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def main():
+    # 1) make sure the phone's bulb-cloud is up
+    try:
+        with urlopen(f"http://{PHONE_IP}:{PORT}/reset", timeout=3) as r:
+            r.read()
+        print(f"Phone server found at {PHONE_IP} - ready to pair.\n")
+    except OSError:
+        print(f"Can't reach the phone server at http://{PHONE_IP}:{PORT}")
+        print("Make sure the phone is on, on Wi-Fi, and running the latest server")
+        print("(in Termux: bash SengledLights/tools/android/update.sh).")
+        input("\nPress Enter to close...")
+        return 1
+
+    # 2) local relay so the wizard can check pairing progress on the phone
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", PORT), Relay)
+    except OSError:
+        print(f"Port {PORT} is busy on this PC - close any other SengledTools window and try again.")
+        input("\nPress Enter to close...")
+        return 1
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    # 3) run the wizard pointed at the phone
+    print("Starting the SengledTools wizard. Same steps as before:")
+    print("  - check it says Local IP address: 192.168.1.58 (home Wi-Fi)")
+    print("  - reset the bulb (5+ flicks), join its Sengled_Wi-Fi Bulb network, press Enter")
+    print("  - answer N to flashing\n")
+    code = subprocess.call(
+        ["cmd", "/c", "run_wizard.bat", "--http-server-ip", PHONE_IP, "--broker-ip", PHONE_IP],
+        cwd=TOOLS,
+    )
+    srv.shutdown()
+    input("\nDone. Press Enter to close...")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
